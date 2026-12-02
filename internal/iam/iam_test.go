@@ -246,9 +246,7 @@ func TestUnsupportedIsNeverAllow(t *testing.T) {
 		// Review round 1, F1: a Deny whose principal is "*" or not modeled
 		// cannot be ruled out, and {"Federated":"*"} in an Allow is not a
 		// GitHub provider ARN.
-		{"Deny AWS star", doc(stmt("Allow", okCond), denyWith(`{"AWS":"*"}`))},
 		{"Deny Federated star", doc(stmt("Allow", okCond), denyWith(`{"Federated":"*"}`))},
-		{"Deny bare star", doc(stmt("Allow", okCond), denyWith(`"*"`))},
 		{"Deny AWS account", doc(stmt("Allow", okCond), denyWith(`{"AWS":"arn:aws:iam::123456789012:root"}`))},
 		{"Deny Service", doc(stmt("Allow", okCond), denyWith(`{"Service":"sts.amazonaws.com"}`))},
 		{"Deny other provider", doc(stmt("Allow", okCond), denyWith(`{"Federated":"arn:aws:iam::123456789012:oidc-provider/example.com"}`))},
@@ -268,6 +266,13 @@ func TestUnsupportedIsNeverAllow(t *testing.T) {
 		r := Evaluate(mustParse(t, c.policy), withAMR)
 		if r.Verdict != VerdictUnkn {
 			t.Errorf("%s: got %s, want UNKNOWN (%s)", c.name, r.Verdict, r.Reason)
+		}
+	}
+	// "*" and {"AWS":"*"} cover all principals: in a Deny they make it apply
+	// (DENY), never ALLOW (POL-003).
+	for _, pr := range []string{`"*"`, `{"AWS":"*"}`, `{"AWS":["*"]}`} {
+		if r := Evaluate(mustParse(t, doc(stmt("Allow", okCond), denyWith(pr))), withAMR); r.Verdict != Deny {
+			t.Errorf("Deny %s: got %s, want DENY (%s)", pr, r.Verdict, r.Reason)
 		}
 	}
 	// Unknown claim values in a deciding condition.
@@ -331,8 +336,13 @@ func TestProviderAccount(t *testing.T) {
 	if v := Evaluate(p, baseReq).Verdict; v != VerdictUnkn {
 		t.Errorf("Deny with provider in another account: %s", v)
 	}
-	if _, err := ParsePolicy([]byte(`{"Role":{"Arn":"arn:aws:iam::123456789012:user/x","AssumeRolePolicyDocument":` + pol + `}}`)); err == nil {
-		t.Error("Role.Arn that is not a role ARN accepted")
+	// A Role.Arn that is not a role ARN leaves the account unknown.
+	bad, err := ParsePolicy([]byte(`{"Role":{"Arn":"arn:aws:iam::999999999999:user/x","AssumeRolePolicyDocument":` + pol + `}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := Evaluate(bad, baseReq); r.Verdict != VerdictUnkn || !strings.Contains(r.Statements[0].PrincipalReason, "Role.Arn is not an IAM role ARN") {
+		t.Errorf("malformed Role.Arn: %s %s", r.Verdict, r.Statements[0].PrincipalReason)
 	}
 }
 
@@ -497,14 +507,17 @@ func TestGlob(t *testing.T) {
 		{"a?c", "abc", true}, {"a?c", "ac", false}, {"", "", true}, {"", "a", false},
 		{"*:pull_request", "repo:o/r:pull_request", true}, {"a*b*c", "aXbYc", true}, {"a*b*c", "aXcYb", false},
 		{"?", "ñ", true},
+		// A * in the value is an ordinary character (the old matcher treated
+		// it as a literal match for the pattern's *, review round 1).
+		{"*b", "*xb", true}, {"a*", "a*", true}, {"*", "*", true},
 	}
 	for _, c := range cases {
-		if got := glob(c.p, c.s); got != c.want {
+		if got := globNoBudget(c.p, c.s); got != c.want {
 			t.Errorf("glob(%q, %q) = %v", c.p, c.s, got)
 		}
 	}
 	start := time.Now()
-	glob(strings.Repeat("*a", MaxCompareLen/2), strings.Repeat("a", MaxCompareLen))
+	globNoBudget(strings.Repeat("*a", MaxCompareLen/2), strings.Repeat("a", MaxCompareLen))
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("pathological glob took %v", d)
 	}
@@ -515,4 +528,10 @@ func TestSubConditionNote(t *testing.T) {
 	if len(r.Statements[0].Notes) == 0 || !strings.Contains(r.Statements[0].Notes[0], "POL-006") {
 		t.Errorf("missing POL-006 note: %+v", r.Statements[0])
 	}
+}
+
+// globNoBudget runs glob without a step limit.
+func globNoBudget(p, s string) bool {
+	m, _ := (*Budget)(nil).glob(p, s)
+	return m
 }

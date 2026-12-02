@@ -527,39 +527,100 @@ func TestExplainProviderAccount(t *testing.T) {
 	}
 }
 
-// Review round 1, F4: long patterns against long values are refused before
-// any evaluation, with a generic message, for --workflow and --claims.
-func TestExplainCompareBudget(t *testing.T) {
-	vals := make([]string, 50)
+// slowPatterns are n patterns "*aaaa…bNN*" of 1024 characters (the review's
+// DoS input had 50 of "*aaaa…bNN").
+func slowPatterns(n int) string {
+	vals := make([]string, n)
 	for i := range vals {
-		vals[i] = fmt.Sprintf(`"*%sb%02d"`, strings.Repeat("a", 1020), i)
+		vals[i] = fmt.Sprintf(`"*%sb%02d*"`, strings.Repeat("a", 1020), i)
 	}
-	pol := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":[`+strings.Join(vals, ",")+`]}}}}`)
+	return "[" + strings.Join(vals, ",") + "]"
+}
+
+func slowPolicy(t *testing.T, op, key string, n int) string {
+	return writeTemp(t, fmt.Sprintf("p%d.json", n), `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"`+op+`":{"token.actions.githubusercontent.com:`+key+`":`+slowPatterns(n)+`}}}}`)
+}
+
+// slowWorkflow has jobs × one branch of 2,000 characters.
+func slowWorkflow(t *testing.T, jobs int) string {
 	long := "secret" + strings.Repeat("a", 2000)
-	claimsFile := writeTemp(t, "c.json", `{"sub":"repo:example-org/r:ref:refs/heads/`+long+`"}`)
 	var b strings.Builder
 	fmt.Fprintf(&b, "on:\n  push:\n    branches: [%s]\npermissions: {id-token: write}\njobs:\n", long)
-	for i := 0; i < 30; i++ {
+	for i := 0; i < jobs; i++ {
 		fmt.Fprintf(&b, "  j%d:\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v6\n", i)
 	}
-	wf := writeTemp(t, "w.yml", b.String())
-	for name, args := range map[string][]string{
-		"claims":   {"explain", "--claims", claimsFile, "--policy", pol, "--role-arn", roleARN},
-		"workflow": {"explain", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--policy", pol, "--role-arn", roleARN},
-	} {
-		start := time.Now()
-		code, out, errs := run(args...)
-		if d := time.Since(start); d > 2*time.Second {
-			t.Errorf("%s: took %v", name, d)
-		}
-		if code != 2 || out != "" || !strings.Contains(errs, "too long to compare") ||
-			strings.Contains(errs, "secret") || strings.Contains(errs, "aaaa") {
-			t.Errorf("%s: exit %d stdout %d bytes stderr %q", name, code, len(out), errs)
-		}
+	return writeTemp(t, "w.yml", b.String())
+}
+
+func amrClaimsFile(t *testing.T, n, size int) string {
+	amr := make([]string, n)
+	for i := range amr {
+		amr[i] = `"` + strings.Repeat("a", size) + `"`
+	}
+	return writeTemp(t, "amr.json", `{"sub":"repo:example-org/r:ref:refs/heads/main","amr":[`+strings.Join(amr, ",")+`]}`)
+}
+
+// assertGenericExit2 checks exit 2, no stdout, a generic message, and time.
+func assertGenericExit2(t *testing.T, name, want string, args ...string) {
+	t.Helper()
+	start := time.Now()
+	code, out, errs := run(args...)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("%s: took %v", name, d)
+	}
+	if code != 2 || out != "" || !strings.Contains(errs, want) || strings.Contains(errs, "secret") || strings.Contains(errs, "aaaa") {
+		t.Errorf("%s: exit %d stdout %d bytes stderr %q", name, code, len(out), errs)
 	}
 }
 
-// Review round 1, F4: output over the cap is not printed at all.
+// Review round 1, F4 (R&D T3–T6): oversized or too costly inputs are
+// refused before any evaluation, with a generic message, for --workflow and
+// --claims.
+func TestExplainCompareBudget(t *testing.T) {
+	facts := fixture("new-service-full.yaml")
+	// T3: the review's input has 50 patterns: above the IAM size limit.
+	assertGenericExit2(t, "T3 review input", "longer than 8192 characters",
+		"explain", "--workflow", slowWorkflow(t, 36), "--repo-facts", facts, "--policy", slowPolicy(t, "StringLike", "sub", 50), "--role-arn", roleARN)
+	// T4: the same input cut to 7 patterns fits the size limit but not the
+	// comparison budget. R&D proposed evaluating it with UNKNOWN results once
+	// a run-time counter runs out; the brief asks for a check before
+	// evaluation and exit 2, which oidcwhy does.
+	assertGenericExit2(t, "T4 trimmed review input", "too long to compare",
+		"explain", "--workflow", slowWorkflow(t, 36), "--repo-facts", facts, "--policy", slowPolicy(t, "StringLike", "sub", 7), "--role-arn", roleARN)
+	// T5: --claims with long amr values against adversarial patterns.
+	assertGenericExit2(t, "T5 claims", "too long to compare",
+		"explain", "--claims", amrClaimsFile(t, 30, 2000), "--policy", slowPolicy(t, "ForAnyValue:StringLike", "amr", 7), "--role-arn", roleARN)
+}
+
+// R&D F4 T6: limits on the --claims file.
+func TestClaimsFileLimits(t *testing.T) {
+	pol := policyFixture("legacy-sub.json")
+	many := make([]string, 129)
+	for i := range many {
+		many[i] = fmt.Sprintf(`"c%d":"x"`, i)
+	}
+	many[0] = `"sub":"repo:example-org/r:ref:refs/heads/main"`
+	amr := make([]string, 65)
+	for i := range amr {
+		amr[i] = `"a"`
+	}
+	for name, c := range map[string]struct{ body, want string }{
+		"65 KiB":      {`{"sub":"repo:example-org/r:ref:refs/heads/main","pad":"` + strings.Repeat("a", 65<<10) + `"}`, "larger than 64 KiB"},
+		"129 claims":  {`{` + strings.Join(many, ",") + `}`, "more than 128 claims"},
+		"65 amr":      {`{"sub":"repo:example-org/r:ref:refs/heads/main","amr":[` + strings.Join(amr, ",") + `]}`, "more than 64 values"},
+		"nested list": {`{"sub":"repo:example-org/r:ref:refs/heads/main","x":{"y":[` + strings.Join(amr, ",") + `]}}`, "more than 64 values"},
+	} {
+		assertGenericExit2(t, name, c.want, "explain", "--claims", writeTemp(t, "c.json", c.body), "--policy", pol, "--role-arn", roleARN)
+	}
+	// At the limits it is accepted.
+	ok := writeTemp(t, "ok.json", `{"sub":"repo:example-org/r:ref:refs/heads/main","amr":[`+strings.Join(amr[:64], ",")+`]}`)
+	if code, _, errs := run("explain", "--claims", ok, "--policy", pol, "--role-arn", roleARN); code == 2 {
+		t.Errorf("64 values rejected: %q", errs)
+	}
+}
+
+// Review round 1, F4: output over the cap is not printed at all, and the exit
+// code is never 0 (R&D T10 asked that a truncated report still fail).
 func TestOutputCap(t *testing.T) {
 	defer func(n int) { maxOutput = n }(maxOutput)
 	maxOutput = 200
@@ -570,12 +631,58 @@ func TestOutputCap(t *testing.T) {
 		"explain": {"explain", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--policy", policyFixture("legacy-sub.json"), "--role-arn", roleARN},
 	} {
 		code, out, errs := run(args...)
-		if code != 2 || out != "" || !strings.Contains(errs, "larger than 16 MiB") {
+		if code != 2 || out != "" || !strings.Contains(errs, "larger than 4 MiB") {
 			t.Errorf("%s: exit %d stdout %d bytes stderr %q", name, code, len(out), errs)
 		}
 	}
 	if code, _, _ := run("help"); code != 0 {
 		t.Error("help is not capped")
+	}
+}
+
+// R&D F4 T10: long values are cut in the text output.
+func TestLongValuesAreCut(t *testing.T) {
+	long := strings.Repeat("b", 5000)
+	c := writeTemp(t, "c.json", `{"sub":"repo:example-org/r:ref:refs/heads/`+long+`"}`)
+	code, out, _ := run("explain", "--claims", c, "--policy", policyFixture("legacy-sub.json"), "--role-arn", roleARN)
+	if code != 1 || !strings.Contains(out, "… (+4778 characters)") || strings.Contains(out, strings.Repeat("b", 300)) {
+		t.Errorf("exit %d, value not cut:\n%.2000s", code, out)
+	}
+	vals := make([]string, 12)
+	for i := range vals {
+		vals[i] = fmt.Sprintf(`"repo:example-org/r%d:*"`, i)
+	}
+	pol := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":[`+strings.Join(vals, ",")+`]}}}}`)
+	_, out, _ = run("explain", "--claims", filepath.Join("..", "..", "testdata", "claims", "decoded.json"), "--policy", pol, "--role-arn", roleARN)
+	if !strings.Contains(out, "repo:example-org/r7:* (+4 more)") || strings.Contains(out, "r8:*") {
+		t.Errorf("list not cut:\n%s", out)
+	}
+}
+
+// R&D F4 T12: the same input gives byte-identical output.
+func TestExplainDeterministic(t *testing.T) {
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	args := []string{"explain", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--policy", policyFixture("immutable-any-ref.json"), "--role-arn", roleARN}
+	_, a, _ := run(args...)
+	for i := 0; i < 5; i++ {
+		if _, b, _ := run(args...); b != a {
+			t.Fatal("output differs between identical runs")
+		}
+	}
+}
+
+// R&D F3 T8: --role-arn that differs from Role.Arn is exit 2 and quotes
+// neither.
+func TestRoleARNConflict(t *testing.T) {
+	pol := writeTemp(t, "r.json", `{"Role":{"Arn":"arn:aws:iam::111111111111:role/a","AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"*"}}}}}}`)
+	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	code, out, errs := run("explain", "--claims", claimsFile, "--policy", pol, "--role-arn", "arn:aws:iam::222222222222:role/b")
+	if code != 2 || out != "" || strings.Contains(errs, "111111111111") || strings.Contains(errs, "222222222222") {
+		t.Errorf("exit %d stderr %q", code, errs)
+	}
+	// The same ARN in both places is fine.
+	if code, _, errs := run("explain", "--claims", claimsFile, "--policy", pol, "--role-arn", "arn:aws:iam::111111111111:role/a"); code == 2 {
+		t.Errorf("same ARN rejected: %q", errs)
 	}
 }
 
