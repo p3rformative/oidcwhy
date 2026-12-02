@@ -233,3 +233,72 @@ func TestRemainingRuleBranches(t *testing.T) {
 		t.Errorf("fork note missing: %v", cs[0].Notes)
 	}
 }
+
+// PR 2 follow-up (Auditor): null, empty or nameless values must be UNKNOWN,
+// never "absent" with a predicted sub.
+func TestNullAndEmptyValuesAreUnknown(t *testing.T) {
+	jobs := map[string]string{
+		"env-null":       "environment: null",
+		"env-bare":       "environment:",
+		"env-empty":      `environment: ""`,
+		"env-no-name":    "environment: {x: 1}",
+		"env-null-name":  "environment: {name: null}",
+		"env-empty-name": `environment: {name: ""}`,
+		"uses-null":      "uses: null",
+		"uses-empty":     `uses: ""`,
+	}
+	var b strings.Builder
+	b.WriteString("name: null\non:\n  push:\n    branches: [main]\npermissions:\n  id-token: write\njobs:\n")
+	for id, line := range jobs {
+		fmt.Fprintf(&b, "  %s:\n    %s\n", id, line)
+	}
+	b.WriteString("  plain:\n    runs-on: x\n")
+	cs, err := Predict(simpleFacts(), []workflow.Workflow{parse(t, b.String())}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != len(jobs)+1 {
+		t.Fatalf("got %d contexts", len(cs))
+	}
+	for _, c := range cs {
+		if v := c.Claims["workflow"]; v.Status != Unknown || v.Rules[0] != "WF-001" {
+			t.Errorf("%s: workflow = %+v (name: null)", c.Job, v)
+		}
+		if c.Job == "plain" {
+			if v := c.Claims["environment"]; v.Status != Absent {
+				t.Errorf("plain: environment = %+v", v)
+			}
+			if v := c.Claims["sub"]; v.Status != Predicted {
+				t.Errorf("plain: sub = %+v", v)
+			}
+			continue
+		}
+		if v := c.Claims["environment"]; v.Status != Unknown {
+			t.Errorf("%s: environment = %+v", c.Job, v)
+		}
+		if v := c.Claims["sub"]; v.Status != Unknown {
+			t.Errorf("%s: sub = %+v", c.Job, v)
+		}
+		if strings.HasPrefix(c.Job, "uses-") {
+			if v := c.Claims["job_workflow_ref"]; v.Status != Unknown || v.Rules[0] != "WF-001" {
+				t.Errorf("%s: job_workflow_ref = %+v", c.Job, v)
+			}
+		}
+	}
+}
+
+func TestCalledJobWithInvalidUsesIsNested(t *testing.T) {
+	caller := parse(t, "on: push\njobs:\n  call:\n    uses: example-platform/s/.github/workflows/c.yml@v1\n    permissions: {id-token: write}\n")
+	called, err := workflow.Parse([]byte("on: workflow_call\npermissions: {id-token: write}\njobs:\n  inner:\n    uses: null\n"), "c.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := Predict(simpleFacts(), []workflow.Workflow{caller}, Options{Ref: "refs/heads/main",
+		Called: map[string]workflow.Workflow{"example-platform/s/.github/workflows/c.yml@v1": called}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := cs[0]; c.IDToken != workflow.IDTokenUnknown || c.Claims["sub"].Status != Unknown {
+		t.Errorf("called job with uses: null: id-token %s, sub %+v", c.IDToken, c.Claims["sub"])
+	}
+}

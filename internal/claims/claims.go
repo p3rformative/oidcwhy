@@ -30,6 +30,9 @@ type Value struct {
 	Values []string `json:"values,omitempty"`
 	Rules  []string `json:"rules,omitempty"`
 	Notes  []string `json:"notes,omitempty"`
+	// Reason explains the decision behind a predicted value (for sub, why
+	// this format), when there is one.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Claim names, in output order. These are the claims AWS lists as condition
@@ -49,6 +52,9 @@ type Context struct {
 	IDToken     workflow.IDToken `json:"id_token"`
 	IDTokenRule string           `json:"id_token_rule"`
 	AWSStep     bool             `json:"configure_aws_credentials_step"`
+	// UsesInvalid is true when the job's uses is null, empty or not a string
+	// (WF-001): it calls something that cannot be identified.
+	UsesInvalid bool             `json:"uses_invalid,omitempty"`
 	Claims      map[string]Value `json:"claims"`
 	Notes       []string         `json:"notes,omitempty"`
 }
@@ -226,11 +232,11 @@ func refsFor(t workflow.Trigger, f input.RepoFacts, userRef string) []refCase {
 
 func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc refCase, j workflow.Job, called map[string]workflow.Workflow) []Context {
 	if j.UsesInvalid {
-		c := build(f, w, t, rc, envState{unknown: true, note: "uses is not a string"}, nil,
-			Value{Status: Unknown, Rules: []string{"WF-001"}, Notes: []string{"uses is not a string"}})
-		c.Job = j.ID
+		c := build(f, w, t, rc, envState{unknown: true, note: "uses is null, empty or not a string"}, nil,
+			Value{Status: Unknown, Rules: []string{"WF-001"}, Notes: []string{"uses is null, empty or not a string"}})
+		c.Job, c.UsesInvalid = j.ID, true
 		c.IDToken, c.IDTokenRule = callerGrant(w, j)
-		c.Notes = appendNote(c.Notes, "uses is not a string; the called workflow cannot be identified")
+		c.Notes = appendNote(c.Notes, "uses is null, empty or not a string; the called workflow cannot be identified")
 		finish(&c)
 		return []Context{c}
 	}
@@ -257,7 +263,7 @@ func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc 
 	var out []Context
 	for _, cj := range cw.Jobs {
 		var c Context
-		if cj.Uses != "" {
+		if cj.Uses != "" || cj.UsesInvalid {
 			c = build(f, w, t, rc, envState{unknown: true, note: "nested reusable workflow"}, nil,
 				Value{Status: Unknown, Rules: []string{"JWR-005"}, Notes: []string{"nested reusable workflows are not modeled"}})
 			c.Notes = appendNote(c.Notes, "nested reusable workflow call is not modeled")
@@ -267,7 +273,7 @@ func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc 
 		c.Job, c.CalledJob, c.Uses = j.ID, cj.ID, j.Uses
 		grant, _ := callerGrant(w, j)
 		c.IDToken, c.IDTokenRule = combine(grant, calledSide(cw, cj))
-		if cj.Uses != "" && c.IDToken == workflow.IDTokenWrite {
+		if (cj.Uses != "" || cj.UsesInvalid) && c.IDToken == workflow.IDTokenWrite {
 			// The nested workflow can downgrade again; write is only an upper bound.
 			c.IDToken = workflow.IDTokenUnknown
 			c.Notes = appendNote(c.Notes, "id-token is at most write: the nested workflow can still downgrade it")
@@ -332,7 +338,7 @@ func build(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc refCas
 	if w.HasName {
 		c.Claims["workflow"] = p("CLM-004", w.Name)
 	} else if w.NameInvalid {
-		c.Claims["workflow"] = Value{Status: Unknown, Rules: []string{"WF-001"}, Notes: []string{"name is not a string"}}
+		c.Claims["workflow"] = Value{Status: Unknown, Rules: []string{"WF-001"}, Notes: []string{"name is null, empty or not a string"}}
 	} else {
 		c.Claims["workflow"] = u("CLM-004", "workflow has no name:; the docs do not say what the claim holds then")
 	}
@@ -365,11 +371,11 @@ func predictSub(f input.RepoFacts, t workflow.Trigger, rc refCase, env envState)
 	notes := append(append([]string{}, p.Decision.Notes...), p.Notes...)
 	switch p.Status {
 	case subclaim.Predicted:
-		return Value{Status: Predicted, Values: p.Candidates, Rules: rules, Notes: notes}
+		return Value{Status: Predicted, Values: p.Candidates, Rules: rules, Notes: notes, Reason: p.Decision.Reason}
 	case subclaim.Ambiguous:
 		return Value{Status: Ambiguous, Values: p.Candidates, Rules: rules, Notes: append(notes, p.Decision.Reason)}
 	default:
-		return Value{Status: Unknown, Rules: rules, Notes: notes}
+		return Value{Status: Unknown, Rules: rules, Notes: notes, Reason: p.Decision.Reason}
 	}
 }
 

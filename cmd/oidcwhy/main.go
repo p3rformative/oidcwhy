@@ -1,5 +1,7 @@
 // Command oidcwhy explains which GitHub Actions OIDC claim an AWS IAM trust
-// policy rejects, and why. This pre-alpha build only predicts the `sub` claim.
+// policy rejects, and why. This pre-alpha build predicts a documented subset of
+// each job's OIDC claims and checks them against a documented subset of IAM
+// trust-policy conditions.
 package main
 
 import (

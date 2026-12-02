@@ -60,12 +60,13 @@ type Job struct {
 	ID string
 	// Uses is the reusable workflow reference, if the job calls one.
 	Uses string
-	// UsesInvalid is true when `uses` is present but not a string (WF-001).
+	// UsesInvalid is true when `uses` is present but null, empty or not a string (WF-001).
 	UsesInvalid bool
 	// Environment is the literal environment name; empty if none.
 	Environment string
 	// EnvironmentUnknown is true when the name cannot be known offline: it
-	// uses ${{ }} or is not a string (WF-001). EnvironmentNote says why.
+	// uses ${{ }}, or the key is present but null, empty or not a string
+	// (WF-001). EnvironmentNote says why.
 	EnvironmentUnknown bool
 	EnvironmentNote    string
 	Permissions        Permissions
@@ -78,7 +79,7 @@ type Workflow struct {
 	RelPath string // ".github/workflows/<file>" when the path contains it; else ""
 	Name    string
 	HasName bool
-	// NameInvalid is true when `name` is present but not a string (WF-001).
+	// NameInvalid is true when `name` is present but null, empty or not a string (WF-001).
 	NameInvalid bool
 	On          []Trigger
 	// Permissions is the workflow-level key.
@@ -116,10 +117,12 @@ func Parse(data []byte, path string) (Workflow, error) {
 		return Workflow{}, err
 	}
 	w := Workflow{Path: path, RelPath: relPath(path)}
-	if raw, ok := root["name"]; ok && raw != nil {
+	// A name key that is present but null, empty or not a string is WF-001:
+	// the docs do not say what the workflow claim holds then.
+	if raw, ok := root["name"]; ok {
 		if n, ok := raw.(string); ok && n != "" {
 			w.Name, w.HasName = n, true
-		} else if !ok {
+		} else {
 			w.NameInvalid = true
 		}
 	}
@@ -270,31 +273,49 @@ func parsePermissions(v any) Permissions {
 
 func parseJob(id string, m map[string]any) Job {
 	j := Job{ID: id}
-	if raw, ok := m["uses"]; ok && raw != nil {
-		if u, ok := raw.(string); ok {
+	// uses: null, empty or not a string is WF-001: the called workflow cannot
+	// be identified, and the job is not a normal job either.
+	if raw, ok := m["uses"]; ok {
+		if u, ok := raw.(string); ok && strings.TrimSpace(u) != "" {
 			j.Uses = strings.TrimSpace(u)
 		} else {
 			j.UsesInvalid = true
 		}
 	}
 	unknownEnv := func(note string) { j.Environment, j.EnvironmentUnknown, j.EnvironmentNote = "", true, note }
-	switch env := m["environment"].(type) {
-	case nil:
-	case string:
-		j.Environment = env
-	case map[string]any:
-		switch n := env["name"].(type) {
-		case string:
-			j.Environment = n
+	// Only a missing environment key means "no environment". A key that is
+	// present but null, empty, a mapping without a string name, or not a
+	// string is WF-001: the docs do not say what GitHub does with it.
+	if rawEnv, has := m["environment"]; has {
+		switch env := rawEnv.(type) {
 		case nil:
-			if _, has := env["name"]; has {
-				unknownEnv("environment name is empty")
+			unknownEnv("environment is null")
+		case string:
+			if env == "" {
+				unknownEnv("environment is empty")
+			} else {
+				j.Environment = env
+			}
+		case map[string]any:
+			switch n := env["name"].(type) {
+			case string:
+				if n == "" {
+					unknownEnv("environment name is empty")
+				} else {
+					j.Environment = n
+				}
+			case nil:
+				if _, hasName := env["name"]; hasName {
+					unknownEnv("environment name is null")
+				} else {
+					unknownEnv("environment mapping has no name")
+				}
+			default:
+				unknownEnv("environment name is not a string")
 			}
 		default:
-			unknownEnv("environment name is not a string")
+			unknownEnv("environment is not a string")
 		}
-	default:
-		unknownEnv("environment is not a string")
 	}
 	if strings.Contains(j.Environment, "${{") {
 		unknownEnv("environment name uses an expression")
