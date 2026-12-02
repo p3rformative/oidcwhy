@@ -43,7 +43,7 @@ jobs:
           test "$REPORT" = deny.sarif
           diff -u testdata/golden/explain-readme-workflow.sarif deny.sarif
 
-      - name: ALLOW from decoded claims and a Terraform state, text to the log
+      - name: ALLOW from decoded claims, text to the log
         id: allow
         uses: ./
         with:
