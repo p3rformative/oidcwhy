@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/p3rformative/oidcwhy/internal/input"
 )
@@ -23,6 +24,13 @@ type Policy struct {
 	// RoleARN is the ARN of the role the policy belongs to, from get-role
 	// output (Role.Arn) or --role-arn. Empty when not known (POL-007).
 	RoleARN string `json:"role_arn,omitempty"`
+	// RoleARNRaw is Role.Arn as written in get-role output, valid or not; it
+	// is compared with --role-arn. RoleARNInvalid is set when Role.Arn is
+	// present but is not an IAM role ARN; the account is then unknown.
+	RoleARNRaw     string `json:"-"`
+	RoleARNInvalid bool   `json:"-"`
+
+	budget *Budget // glob step budget for one run (EXP-003); see EvaluateWithBudget
 }
 
 // Statement is one policy statement, normalized. Elements oidcwhy does not
@@ -39,16 +47,20 @@ type Statement struct {
 	Conditions  []Condition `json:"conditions,omitempty"`
 }
 
-// Principal is the Principal element.
+// Principal is the Principal element. Every (key, value) pair is kept, with
+// lists flattened, and the pairs are combined with OR (POL-003).
 type Principal struct {
 	Present bool `json:"present"`
-	// Star is true for "Principal": "*" and for "*" as the value of any
-	// principal type ({"AWS": "*"}, {"Federated": "*"}, ...). AWS documents
-	// "*" and {"AWS": "*"} as equivalent (POL-003).
-	Star      bool     `json:"star,omitempty"`
-	Federated []string `json:"federated,omitempty"` // Federated values
-	Other     []string `json:"other,omitempty"`     // other principal types present (AWS, Service, ...)
-	Bad       bool     `json:"bad,omitempty"`       // a value is not a string or list of strings
+	// Star is true for "Principal": "*" (the plain string form).
+	Star    bool             `json:"star,omitempty"`
+	Entries []PrincipalEntry `json:"entries,omitempty"`
+	Bad     bool             `json:"bad,omitempty"` // a value is not a string or list of strings
+}
+
+// PrincipalEntry is one principal type and one of its values.
+type PrincipalEntry struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
 }
 
 // Condition is one operator × key pair from the Condition block.
@@ -60,9 +72,12 @@ type Condition struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-// Limits on the policy document (design limits, EXP-003).
+// Limits on the policy document (EXP-003, POL-001).
 const (
 	MaxStatements = 500
+	// MaxPolicyChars is the IAM maximum quota for a role trust policy,
+	// counted without whitespace, as IAM counts it.
+	MaxPolicyChars = 8192
 )
 
 // ParsePolicy parses a trust policy: the policy document itself, or the
@@ -86,15 +101,21 @@ func ParsePolicy(data []byte) (Policy, error) {
 	if !ok {
 		return Policy{}, errors.New("policy must be a JSON object")
 	}
-	roleARN := ""
+	roleARN, roleRaw, roleInvalid := "", "", false
 	if role, ok := doc["Role"].(map[string]any); ok && len(doc) == 1 {
 		doc = role
 		if raw, has := role["Arn"]; has {
-			a, ok := raw.(string)
-			if !ok || !roleARNPattern.MatchString(a) {
-				return Policy{}, errors.New("Role.Arn is not an IAM role ARN")
+			a, _ := raw.(string)
+			roleRaw = a
+			if ValidRoleARN(a) {
+				roleARN = a
+			} else {
+				// Not an IAM role ARN: the account is unknown (POL-007).
+				roleInvalid = true
+				if roleRaw == "" {
+					roleRaw = "(not a string)"
+				}
 			}
-			roleARN = a
 		}
 	}
 	if inner, ok := doc["AssumeRolePolicyDocument"]; ok {
@@ -107,12 +128,36 @@ func ParsePolicy(data []byte) (Policy, error) {
 			return Policy{}, errors.New("AssumeRolePolicyDocument must be a JSON object")
 		}
 	}
+	if n := policyChars(doc); n > MaxPolicyChars {
+		return Policy{}, fmt.Errorf("policy is longer than %d characters without whitespace, "+
+			"the IAM maximum for a role trust policy", MaxPolicyChars)
+	}
 	p, err := parseDocument(doc)
-	p.RoleARN = roleARN
+	p.RoleARN, p.RoleARNRaw, p.RoleARNInvalid = roleARN, roleRaw, roleInvalid
 	return p, err
 }
 
-var roleARNPattern = regexp.MustCompile(`^arn:aws(-[a-z]+)*:iam::[0-9]{12}:role/[^\s]+$`)
+// policyChars counts the characters of the policy document, re-encoded as
+// JSON, without any whitespace (POL-001). It counts runes and stops early
+// once the limit is passed.
+func policyChars(doc map[string]any) int {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(doc); err != nil {
+		return MaxPolicyChars + 1
+	}
+	n := 0
+	for _, r := range buf.String() {
+		if !unicode.IsSpace(r) {
+			n++
+		}
+	}
+	return n
+}
+
+// Partitions documented for ARNs: aws, aws-cn, aws-us-gov (POL-007).
+var roleARNPattern = regexp.MustCompile(`^arn:(aws|aws-cn|aws-us-gov):iam::[0-9]{12}:role/\S+$`)
 
 // ValidRoleARN reports whether s looks like an IAM role ARN.
 func ValidRoleARN(s string) bool { return roleARNPattern.MatchString(s) }
@@ -222,14 +267,7 @@ func parsePrincipal(v any) Principal {
 			vals, bad := stringOrList(x[k])
 			p.Bad = p.Bad || bad
 			for _, v := range vals {
-				if v == "*" {
-					p.Star = true
-				}
-			}
-			if k == "Federated" {
-				p.Federated = append(p.Federated, vals...)
-			} else {
-				p.Other = append(p.Other, k)
+				p.Entries = append(p.Entries, PrincipalEntry{Key: k, Value: v})
 			}
 		}
 	default:
@@ -243,18 +281,27 @@ func parseConditions(v any) ([]Condition, bool) {
 	if !ok {
 		return nil, false
 	}
-	var out []Condition
+	// Key names are case-insensitive (KEY-001). A key written with different
+	// case anywhere in the Condition block has no documented meaning, so every
+	// spelling of it, under every operator, is marked (COND-009). The same
+	// spelling under two operators is fine (COND-001).
+	spellings := map[string]map[string]bool{}
 	for _, op := range sortedKeys(block) {
 		kv, ok := block[op].(map[string]any)
 		if !ok {
 			return nil, false
 		}
-		// Key names are case-insensitive; two spellings of one key in one
-		// operator is not a documented form, so every spelling is marked.
-		spellings := map[string]int{}
 		for key := range kv {
-			spellings[strings.ToLower(key)]++
+			l := strings.ToLower(key)
+			if spellings[l] == nil {
+				spellings[l] = map[string]bool{}
+			}
+			spellings[l][key] = true
 		}
+	}
+	var out []Condition
+	for _, op := range sortedKeys(block) {
+		kv := block[op].(map[string]any)
 		for _, key := range sortedKeys(kv) {
 			c := Condition{Operator: op, Key: key}
 			vals, bad := stringOrList(kv[key])
@@ -266,8 +313,9 @@ func parseConditions(v any) ([]Condition, bool) {
 			default:
 				c.Values = vals
 			}
-			if spellings[strings.ToLower(key)] > 1 {
-				c.Problem = "the same key appears more than once in this operator with different case"
+			if len(spellings[strings.ToLower(key)]) > 1 {
+				c.Problem = "the same key is written with different case in this Condition block " +
+					"(Access Analyzer: DUPLICATE_KEYS_WITH_DIFFERENT_CASE)"
 			}
 			out = append(out, c)
 		}

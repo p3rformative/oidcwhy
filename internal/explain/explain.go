@@ -62,11 +62,12 @@ func Contexts(p iam.Policy, ctxs []claims.Context) ([]Outcome, error) {
 			return nil, ErrTooCostly
 		}
 	}
+	budget := iam.NewBudget(iam.DefaultGlobSteps) // one for the whole run
 	for i := range out {
 		if out[i].Skipped != "" {
 			continue
 		}
-		r := iam.Evaluate(p, contextRequest{out[i].Context})
+		r := iam.EvaluateWithBudget(p, contextRequest{out[i].Context}, budget)
 		out[i].Result = &r
 	}
 	return out, nil
@@ -122,7 +123,7 @@ func Claims(p iam.Policy, c input.Claims) (iam.Result, error) {
 	if p.Cost(req, MaxCompareSteps) > MaxCompareSteps {
 		return iam.Result{}, ErrTooCostly
 	}
-	return iam.Evaluate(p, req), nil
+	return iam.EvaluateWithBudget(p, req, iam.NewBudget(iam.DefaultGlobSteps)), nil
 }
 
 // claimsRequest maps decoded claims to condition keys (KEY-005).
@@ -178,6 +179,8 @@ func (r claimsRequest) Key(name string) iam.KeyValue {
 // Summary counts outcomes.
 type Summary struct {
 	Allow, Deny, Unknown, Skipped int
+	// BudgetExhausted counts results left UNKNOWN by the glob step budget.
+	BudgetExhausted int
 }
 
 // Summarize counts outcomes.
@@ -193,6 +196,9 @@ func Summarize(outs []Outcome) Summary {
 			s.Deny++
 		default:
 			s.Unknown++
+			if o.Result.BudgetExhausted {
+				s.BudgetExhausted++
+			}
 		}
 	}
 	return s

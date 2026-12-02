@@ -77,7 +77,7 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 		switch {
 		case !iam.ValidRoleARN(*roleARN):
 			return fail("--role-arn must be an IAM role ARN (arn:aws:iam::ACCOUNT:role/NAME)")
-		case pol.RoleARN != "" && pol.RoleARN != *roleARN:
+		case pol.RoleARNRaw != "" && pol.RoleARNRaw != *roleARN:
 			return fail("--role-arn does not match Role.Arn in the get-role output")
 		}
 		pol.RoleARN = *roleARN
@@ -160,6 +160,10 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 	}
 	fmt.Fprintf(stdout, "summary: %d %s: %d ALLOW, %d DENY, %d UNKNOWN, %d skipped\n",
 		len(outs), noun, s.Allow, s.Deny, s.Unknown, s.Skipped)
+	if s.BudgetExhausted > 0 {
+		fmt.Fprintf(stdout, "budget: the glob step budget ran out; %d of the UNKNOWN results are UNKNOWN because of it [EXP-003]\n",
+			s.BudgetExhausted)
+	}
 	fmt.Fprintln(stdout, scopeNote)
 	if s.Deny+s.Unknown > 0 {
 		return exitFindings
@@ -174,14 +178,14 @@ func writeContextHeader(w io.Writer, c claims.Context) {
 	}
 	h := fmt.Sprintf("%s  job %s  event %s", c.Workflow, job, c.Event)
 	if v := c.Claims["ref"]; v.Status == claims.Predicted {
-		h += "  ref " + v.Values[0]
+		h += "  ref " + clip(v.Values[0])
 	}
 	if v := c.Claims["environment"]; v.Status == claims.Predicted {
-		h += "  environment " + v.Values[0]
+		h += "  environment " + clip(v.Values[0])
 	}
 	fmt.Fprintln(w, h)
 	if c.Uses != "" {
-		fmt.Fprintf(w, "  uses       %s\n", c.Uses)
+		fmt.Fprintf(w, "  uses       %s\n", clip(c.Uses))
 	}
 	fmt.Fprintf(w, "  id-token   %s [%s]\n", c.IDToken, c.IDTokenRule)
 }
@@ -225,7 +229,7 @@ func writeResult(w io.Writer, p iam.Policy, r iam.Result) {
 				continue
 			}
 			if len(c.Values) > 0 {
-				fmt.Fprintf(w, "      policy   %s\n", strings.Join(c.Values, " | "))
+				fmt.Fprintf(w, "      policy   %s\n", clipList(c.Values, " | "))
 			}
 			if c.Value.Kind != "" {
 				fmt.Fprintf(w, "      claim    %s\n", claimText(c.Value))
@@ -247,6 +251,10 @@ func writeResult(w io.Writer, p iam.Policy, r iam.Result) {
 			fmt.Fprintf(w, "    note: %s\n", n)
 		}
 	}
+	if r.BudgetExhausted {
+		fmt.Fprintf(w, "  note: the run's glob step budget (%d steps) ran out; comparisons after that point are UNKNOWN [EXP-003]\n",
+			iam.DefaultGlobSteps)
+	}
 }
 
 func claimText(v iam.KeyValue) string {
@@ -257,11 +265,11 @@ func claimText(v iam.KeyValue) string {
 	switch v.Kind {
 	case iam.Present:
 		if v.Multi || len(v.Values) != 1 {
-			return "[" + strings.Join(v.Values, ", ") + "]" + rules
+			return "[" + clipList(v.Values, ", ") + "]" + rules
 		}
-		return v.Values[0] + rules
+		return clip(v.Values[0]) + rules
 	case iam.Ambiguous:
-		return "one of " + strings.Join(v.Values, " | ") + rules
+		return "one of " + clipList(v.Values, " | ") + rules
 	case iam.Absent:
 		return "(not in the token)" + rules
 	}

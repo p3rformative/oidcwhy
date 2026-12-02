@@ -168,15 +168,51 @@ type Result struct {
 	Rule       string            `json:"rule"`
 	Reason     string            `json:"reason"`
 	Statements []StatementResult `json:"statements"`
+	// BudgetExhausted is true when the run's glob step budget ran out and at
+	// least one comparison in this evaluation was left UNKNOWN (EXP-003).
+	BudgetExhausted bool `json:"budget_exhausted,omitempty"`
 }
 
 const assumeAction = "sts:assumerolewithwebidentity"
 
-var githubProviderARN = regexp.MustCompile(`^arn:(aws(?:-[a-z]+)*):iam::([0-9]{12}):oidc-provider/token\.actions\.githubusercontent\.com$`)
+// githubProviderARN is the exact ARN of the GitHub OIDC provider in one of
+// the three documented partitions (POL-003, POL-007). The host is
+// case-sensitive.
+var githubProviderARN = regexp.MustCompile(`^arn:(aws|aws-cn|aws-us-gov):iam::([0-9]{12}):oidc-provider/token\.actions\.githubusercontent\.com$`)
+
+// otherProviderARN is a well-formed OIDC or SAML provider ARN; used only
+// after the GitHub ARN and anything mentioning githubusercontent.com have
+// been handled.
+var otherProviderARN = regexp.MustCompile(`^arn:(aws|aws-cn|aws-us-gov):iam::[0-9]{12}:(oidc|saml)-provider/[^*?\s]+$`)
+
+// builtinIdPs are the identity providers AWS lists for Federated without an
+// ARN (POL-003).
+var builtinIdPs = map[string]bool{
+	"accounts.google.com": true, "graph.facebook.com": true, "www.amazon.com": true,
+	"cognito-identity.amazonaws.com": true,
+}
 
 // Evaluate applies the policy to one AssumeRoleWithWebIdentity request from a
-// GitHub token (EVAL-001..004).
+// GitHub token (EVAL-001..004), with a fresh glob step budget of
+// DefaultGlobSteps.
 func Evaluate(p Policy, req Request) Result {
+	return EvaluateWithBudget(p, req, NewBudget(DefaultGlobSteps))
+}
+
+// EvaluateWithBudget is Evaluate with a step budget shared by the whole run:
+// pass the same Budget for every context. Once the budget runs out, every
+// later comparison is UNKNOWN (EXP-003).
+func EvaluateWithBudget(p Policy, req Request, b *Budget) Result {
+	p.budget = b
+	before := b.denied
+	res := evaluate(p, req)
+	if b.denied > before {
+		res.BudgetExhausted = true
+	}
+	return res
+}
+
+func evaluate(p Policy, req Request) Result {
 	res := Result{}
 	var allowT, allowU, denyT, denyU []int
 	for _, s := range p.Statements {
@@ -243,7 +279,7 @@ func evalStatement(p Policy, s Statement, req Request) StatementResult {
 	}
 	sr.Principal, sr.PrincipalReason = evalPrincipal(p, s)
 	applies = and(applies, sr.Principal)
-	sr.Action, sr.ActionReason = evalAction(s)
+	sr.Action, sr.ActionReason = evalAction(p, s)
 	applies = and(applies, sr.Action)
 	if len(s.Unsupported) > 0 {
 		applies = and(applies, Unknown)
@@ -265,46 +301,95 @@ func evalStatement(p Policy, s Statement, req Request) StatementResult {
 	return sr
 }
 
-// evalPrincipal implements POL-003 and POL-007.
+// evalPrincipal implements POL-003 and POL-007. Every entry is classified
+// and the results are combined with Kleene OR. The default is UNKNOWN: an
+// entry is False only on the listed branches, and never in a Deny, so a Deny
+// is never ruled out by a form oidcwhy does not model.
 func evalPrincipal(pol Policy, s Statement) (Tri, string) {
 	p := s.Principal
+	allow := s.Effect == "Allow"
 	switch {
 	case !p.Present:
 		return Unknown, "no Principal element [POL-003]"
 	case p.Bad:
 		return Unknown, "Principal has a value that is not a string [POL-003]"
 	case p.Star:
-		return Unknown, "a \"*\" principal is not evaluated [POL-003]"
+		return wildcardAll(allow)
+	case len(p.Entries) == 0:
+		return Unknown, "Principal has no entries [POL-003]"
 	}
-	result, reason := False, "no Federated principal for the GitHub OIDC provider [POL-003]"
-	for _, f := range p.Federated {
-		m := githubProviderARN.FindStringSubmatch(f)
+	result, reason := False, ""
+	for _, e := range p.Entries {
+		r, why := evalPrincipalEntry(pol, e, allow)
 		switch {
-		case m != nil:
-			r, why := sameAccount(pol.RoleARN, m[1], m[2])
-			if r == True {
-				return True, why
-			}
-			result, reason = or(result, r), why
-		case strings.Contains(f, ":oidc-provider/"+Provider+"/"):
-			result, reason = or(result, Unknown), "Federated provider with a custom GitHub issuer path is not modeled [POL-003]"
-		case strings.EqualFold(f, Provider):
-			result, reason = or(result, Unknown), "Federated value is the provider host, not its ARN [POL-003]"
+		case r == True:
+			return True, why
+		case r == Unknown && result != Unknown:
+			result, reason = Unknown, why
+		case r == False && reason == "":
+			reason = why
 		}
-	}
-	if result == False && s.Effect != "Allow" {
-		// In a Deny (or an unrecognized Effect), a principal oidcwhy does not
-		// model might still cover the request, so it cannot rule the statement out.
-		return Unknown, "principal not modeled; in a Deny it cannot be ruled out [POL-003]"
 	}
 	return result, reason
 }
 
-var roleAccount = regexp.MustCompile(`^arn:(aws(?:-[a-z]+)*):iam::([0-9]{12}):role/`)
+// wildcardAll is "*" or {"AWS": "*"}: all principals. In a Deny it covers the
+// web identity caller; in an Allow it never makes a statement apply.
+func wildcardAll(allow bool) (Tri, string) {
+	if allow {
+		return Unknown, "a \"*\" principal in an Allow grants access to everyone; oidcwhy never turns it into ALLOW [POL-003]"
+	}
+	return True, "a \"*\" principal covers all principals [POL-003]"
+}
+
+func evalPrincipalEntry(pol Policy, e PrincipalEntry, allow bool) (Tri, string) {
+	switch e.Key {
+	case "AWS", "Federated", "Service", "CanonicalUser":
+	default:
+		return Unknown, "principal type " + e.Key + " is not a documented principal type [POL-003]"
+	}
+	if e.Key == "AWS" && e.Value == "*" {
+		return wildcardAll(allow)
+	}
+	if strings.ContainsAny(e.Value, "*?") {
+		return Unknown, "a wildcard in a " + e.Key + " principal is not documented [POL-003]"
+	}
+	notModeled := func(what string) (Tri, string) {
+		if allow {
+			return False, what + " is not the GitHub OIDC provider [POL-003]"
+		}
+		return Unknown, what + " is not modeled; in a Deny it cannot be ruled out [POL-003]"
+	}
+	if e.Key != "Federated" {
+		return notModeled("an " + e.Key + " principal")
+	}
+	if m := githubProviderARN.FindStringSubmatch(e.Value); m != nil {
+		return sameAccount(pol, m[1], m[2])
+	}
+	low := strings.ToLower(e.Value)
+	switch {
+	case strings.Contains(low, ":oidc-provider/"+Provider+"/"):
+		return Unknown, "Federated provider with a custom GitHub issuer path is not modeled [POL-003]"
+	case low == Provider:
+		return Unknown, "Federated value is the provider host, not its ARN [POL-003]"
+	case strings.Contains(low, "githubusercontent.com"):
+		return Unknown, "Federated value mentions githubusercontent.com but is not the exact GitHub provider ARN [POL-003]"
+	case builtinIdPs[e.Value] || otherProviderARN.MatchString(e.Value):
+		return notModeled("another identity provider")
+	}
+	return Unknown, "Federated value is not a recognized provider [POL-003]"
+}
+
+var roleAccount = regexp.MustCompile(`^arn:(aws|aws-cn|aws-us-gov):iam::([0-9]{12}):role/`)
 
 // sameAccount implements POL-007: the provider ARN must be in the role's
 // partition and account. Without the role ARN the account cannot be checked.
-func sameAccount(roleARN, partition, account string) (Tri, string) {
+func sameAccount(pol Policy, partition, account string) (Tri, string) {
+	roleARN := pol.RoleARN
+	if roleARN == "" && pol.RoleARNInvalid {
+		return Unknown, "Role.Arn is not an IAM role ARN, so the provider ARN's account (" + account +
+			") cannot be checked [POL-007]"
+	}
 	if roleARN == "" {
 		return Unknown, "the role's account is unknown, so the provider ARN's account (" + account +
 			") cannot be checked; pass get-role output (Role.Arn) or --role-arn [POL-007]"
@@ -315,25 +400,36 @@ func sameAccount(roleARN, partition, account string) (Tri, string) {
 	}
 	if m[1] != partition || m[2] != account {
 		return Unknown, "the provider ARN is in account " + account + " (" + partition + "), the role in account " +
-			m[2] + " (" + m[1] + "); the docs do not say how STS treats that [POL-007]"
+			m[2] + " (" + m[1] + "); AWS says they must be in the same account and does not say how STS treats " +
+			"a mismatch [POL-007]"
 	}
 	return True, "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
 }
 
 // evalAction implements POL-004.
-func evalAction(s Statement) (Tri, string) {
+func evalAction(p Policy, s Statement) (Tri, string) {
 	switch {
 	case !s.HasAction:
 		return Unknown, "no Action element [POL-004]"
 	case s.ActionBad:
 		return Unknown, "Action has a value that is not a string [POL-004]"
 	}
+	res := False
+	why := "does not include sts:AssumeRoleWithWebIdentity [POL-004]"
 	for _, a := range s.Actions {
-		if glob(strings.ToLower(a), assumeAction) {
+		if len(a) > MaxCompareLen {
+			res, why = or(res, Unknown), fmt.Sprintf("an Action value is longer than %d characters [EXP-003]", MaxCompareLen)
+			continue
+		}
+		m, ok := p.budget.glob(strings.ToLower(a), assumeAction)
+		switch {
+		case !ok:
+			res, why = or(res, Unknown), budgetReason
+		case m:
 			return True, "matches sts:AssumeRoleWithWebIdentity [POL-004]"
 		}
 	}
-	return False, "does not include sts:AssumeRoleWithWebIdentity [POL-004]"
+	return res, why
 }
 
 // operator is a parsed condition operator name.
@@ -512,7 +608,14 @@ func match(p Policy, op operator, pv, v string) Tri {
 	}
 	switch {
 	case op.like:
-		return boolTri(glob(pv, v))
+		if strings.ContainsRune(pv, '?') && !isASCII(v) {
+			return Unknown // what one character is in non-ASCII text is not documented (COND-003)
+		}
+		m, ok := p.budget.glob(pv, v)
+		if !ok {
+			return Unknown
+		}
+		return boolTri(m)
 	case op.fold:
 		if !isASCII(pv) || !isASCII(v) {
 			return Unknown
@@ -537,8 +640,18 @@ func unknownReason(p Policy, op operator, policyVals []string, kv KeyValue) stri
 			return fmt.Sprintf("the claim value is longer than %d characters", MaxCompareLen)
 		}
 	}
+	if p.budget.Exhausted() {
+		return budgetReason
+	}
 	if op.fold {
 		return "case-insensitive comparison of non-ASCII text is not documented"
+	}
+	if op.like {
+		for _, v := range kv.Values {
+			if !isASCII(v) {
+				return "with ? in the pattern, what one character is in non-ASCII text is not documented"
+			}
+		}
 	}
 	if kv.Kind == Ambiguous {
 		return "the result depends on which of the possible claim values GitHub sends"
@@ -575,17 +688,105 @@ func isASCII(s string) bool {
 	return true
 }
 
+// DefaultGlobSteps is the glob step budget of one run (EXP-003).
+const DefaultGlobSteps = 100_000_000
+
+const budgetReason = "the run's glob step budget is exhausted, so this comparison was not made [EXP-003]"
+
+// Budget counts glob steps for a whole run: every context, every statement,
+// and --claims share one. Once it runs out, every later comparison reports
+// not ok, and the caller makes it UNKNOWN. A nil Budget is unlimited.
+type Budget struct {
+	left   int64
+	denied int // comparisons refused after exhaustion
+}
+
+// NewBudget returns a budget of n steps.
+func NewBudget(n int64) *Budget { return &Budget{left: n} }
+
+// Exhausted reports whether the budget has run out.
+func (b *Budget) Exhausted() bool { return b != nil && b.left < 0 }
+
+func (b *Budget) spend(n int) bool {
+	if b == nil {
+		return true
+	}
+	if b.left < 0 {
+		return false
+	}
+	b.left -= int64(n)
+	return b.left >= 0
+}
+
 // glob matches the whole string s against pattern, where * matches any
-// sequence of characters and ? matches exactly one (COND-003). It backtracks
-// only to the last *, so the cost is at most len(pattern) × len(s); inputs
-// are bounded by MaxCompareLen. Runs over runes.
-func glob(pattern, s string) bool {
+// sequence of characters, including none, and ? matches exactly one
+// (COND-003). Nothing else is special. It works on runes.
+//
+// Before the loop it rejects in linear time: values shorter than the
+// pattern's non-* characters, a pattern without * whose length differs, and a
+// prefix before the first * or suffix after the last * that does not match.
+// The remaining middle is matched greedily, backtracking only to the last *,
+// which costs at most len(pattern) × len(value) steps; each step is charged
+// to the budget. ok is false when the budget runs out: the result is then
+// unknown and must not be read as a match or a mismatch.
+func (b *Budget) glob(pattern, s string) (match, ok bool) {
+	if b.Exhausted() {
+		b.denied++
+		return false, false
+	}
 	p, t := []rune(pattern), []rune(s)
+	if !b.spend(len(p) + len(t)) {
+		b.denied++
+		return false, false
+	}
+	first, last, fixed := -1, -1, 0
+	for i, r := range p {
+		if r == '*' {
+			if first < 0 {
+				first = i
+			}
+			last = i
+		} else {
+			fixed++
+		}
+	}
+	if len(t) < fixed {
+		return false, true
+	}
+	eq := func(pr, tr rune) bool { return pr == '?' || pr == tr }
+	if first < 0 {
+		if len(t) != len(p) {
+			return false, true
+		}
+		for i := range p {
+			if !eq(p[i], t[i]) {
+				return false, true
+			}
+		}
+		return true, true
+	}
+	pre, suf := p[:first], p[last+1:]
+	for i := range pre {
+		if !eq(pre[i], t[i]) {
+			return false, true
+		}
+	}
+	for i := range suf {
+		if !eq(suf[i], t[len(t)-len(suf)+i]) {
+			return false, true
+		}
+	}
+	// Middle: p[first:last+1] starts and ends with *.
+	p, t = p[first:last+1], t[len(pre):len(t)-len(suf)]
 	pi, ti := 0, 0
 	star, mark := -1, 0
 	for ti < len(t) {
+		if !b.spend(1) {
+			b.denied++
+			return false, false
+		}
 		switch {
-		case pi < len(p) && (p[pi] == '?' || p[pi] == t[ti]):
+		case pi < len(p) && p[pi] != '*' && eq(p[pi], t[ti]):
 			pi++
 			ti++
 		case pi < len(p) && p[pi] == '*':
@@ -596,13 +797,13 @@ func glob(pattern, s string) bool {
 			mark++
 			ti = mark
 		default:
-			return false
+			return false, true
 		}
 	}
 	for pi < len(p) && p[pi] == '*' {
 		pi++
 	}
-	return pi == len(p)
+	return pi == len(p), true
 }
 
 // Weight is the evaluation cost of one request against the policy, used to

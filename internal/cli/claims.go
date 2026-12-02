@@ -124,7 +124,7 @@ func writeClaimsText(w io.Writer, ctxs []claims.Context) {
 		}
 		fmt.Fprintf(w, "%s  job %s  event %s\n", c.Workflow, job, c.Event)
 		if c.Uses != "" {
-			fmt.Fprintf(w, "  uses                 %s\n", c.Uses)
+			fmt.Fprintf(w, "  uses                 %s\n", clip(c.Uses))
 		}
 		fmt.Fprintf(w, "  id-token             %s [%s]\n", c.IDToken, c.IDTokenRule)
 		for _, name := range claims.Names {
@@ -135,9 +135,9 @@ func writeClaimsText(w io.Writer, ctxs []claims.Context) {
 			}
 			switch v.Status {
 			case claims.Predicted:
-				fmt.Fprintf(w, "  %-20s %s %s\n", name, v.Values[0], rules)
+				fmt.Fprintf(w, "  %-20s %s %s\n", name, clip(v.Values[0]), rules)
 			case claims.Ambiguous:
-				fmt.Fprintf(w, "  %-20s one of %s %s\n", name, strings.Join(v.Values, " | "), rules)
+				fmt.Fprintf(w, "  %-20s one of %s %s\n", name, clipList(v.Values, " | "), rules)
 			case claims.Absent:
 				fmt.Fprintf(w, "  %-20s (absent) %s\n", name, rules)
 			default:
