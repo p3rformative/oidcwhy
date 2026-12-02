@@ -63,8 +63,8 @@ Implemented in `internal/workflow` (parsing) and `internal/claims` (prediction).
 
 | ID | Rule | Source |
 |---|---|---|
-| WF-001 | A value that is not a string where GitHub expects a name or ref makes the dependent claim `UNKNOWN`. This covers `name`, `environment` (or `environment.name`), an item in `branches`/`tags`, `uses`, `permissions` / `id-token`, and the `audience` input. For example, `environment: 2024` makes `environment` and `sub` `UNKNOWN`, and `branches: [main, 2024]` makes the push `ref` `UNKNOWN` instead of dropping `2024`. | Design rule. The YAML parser has already turned `2024` into a number, and the docs do not say how GitHub converts such values back to text (`2024`, `2024.0`, `true`/`True`). Using the node's original text would be a guess, so oidcwhy reports `UNKNOWN`. |
-| WF-002 | One run produces at most 10,000 job contexts. The count (triggers × refs × jobs × called jobs, summed over workflows) is computed from list lengths **before** any context is built. Every addition and multiplication is checked against the cap, so it cannot overflow. Above the cap, the command exits 2 with a generic message that does not echo the input. | Auditor F1: a 7.6 KB input produced 96 MB of output. |
+| WF-001 | A value that is not a string where GitHub expects a name or ref makes the dependent claim `UNKNOWN`. This covers `name`, `environment` (or `environment.name`), an item in `branches`/`tags`, `uses`, `permissions` / `id-token`, and the `audience` input. A `name`, `environment` or `uses` key that is present but null or empty, and an `environment` mapping without a string `name` (for example `environment: {x: 1}`), are `UNKNOWN` too: only a missing `environment` key means "no environment". For example, `environment: 2024` makes `environment` and `sub` `UNKNOWN`, and `branches: [main, 2024]` makes the push `ref` `UNKNOWN` instead of dropping `2024`. | Design rule. The YAML parser has already turned `2024` into a number, and the docs do not say how GitHub converts such values back to text (`2024`, `2024.0`, `true`/`True`). Using the node's original text would be a guess, so oidcwhy reports `UNKNOWN`. |
+| WF-002 | One run produces at most 10,000 job contexts. The count (triggers × refs × jobs × called jobs, summed over workflows) is computed from list lengths **before** any context is built. Every addition and multiplication is checked against the cap, so it cannot overflow. Above the cap, `claims` and `explain` exit 2 with a generic message that does not echo the input. | Auditor F1: a 7.6 KB input produced 96 MB of output. |
 | — | YAML parse errors are reported only as "invalid workflow YAML", because parser messages can quote the input. | Design rule. |
 
 ### `ref`
@@ -123,11 +123,82 @@ A job whose effective `id-token` is `none` cannot request a token. The output sa
 
 **Pull requests from forks.** For `pull_request`, [EVENTS] says "The `GITHUB_TOKEN` has read-only permissions in pull requests from forked repositories". The docs do not say whether a fork's run can request an OIDC token at all. The predictions describe pull requests from branches of the same repository, and every `pull_request` context that does not have `id-token: none` carries a note saying so.
 
+## Trust policy evaluation (IAM subset)
+
+Implemented in `internal/iam` (policy parsing and evaluation) and `internal/explain` (mapping claims to condition keys). `oidcwhy explain` evaluates only the subset of IAM that GitHub Actions trust policies use. Anything outside it is `UNKNOWN`, and `UNKNOWN` never becomes ALLOW. Sources were checked on 1 Dec 2026; every URL below returned HTTP 200 on that date:
+
+- [IAM-COND] [IAM JSON policy elements: Condition](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition.html).
+- [IAM-OPS] [IAM JSON policy elements: Condition operators](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html).
+- [IAM-MULTI] [Conditions with multiple context keys or values](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-logic-multiple-context-keys-or-values.html).
+- [IAM-SET] [Single-valued vs. multivalued context keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-single-vs-multi-valued-context-keys.html).
+- [IAM-KEYS] [Available keys for AWS OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html#condition-keys-wif), Default and GitHub tabs.
+- [IAM-GH] [Configuring a role for GitHub OIDC identity provider](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html#idp_oidc_Create_GitHub).
+- [IAM-EVAL] [Policy evaluation logic: explicit and implicit denies](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic_policy-eval-denyallow.html).
+- [IAM-EFFECT] [Effect](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_effect.html), [IAM-PRINCIPAL] [Principal](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html), [IAM-ACTION] [Action](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_action.html), [IAM-VERSION] [Version](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_version.html).
+
+oidcwhy does not copy or consult code from any IAM simulator; the rules below come from these pages only.
+
+### Policy document
+
+| ID | Rule | Source |
+|---|---|---|
+| POL-001 | The policy is a JSON object with `Statement` (an object or a list of objects) and optionally `Version` and `Id`. The output of `aws iam get-role` (`{"Role": {"AssumeRolePolicyDocument": {...}}}`) is unwrapped. Anything else is an input error (exit 2). This includes a duplicate key, YAML, a URL-encoded document string, or more than 500 statements. | [IAM-VERSION], [IAM-COND]. Duplicate keys: design rule, because IAM's handling of them is not documented. The 500-statement limit is a design limit. |
+| POL-002 | `Effect` must be exactly `Allow` or `Deny`. Any other value (for example `allow`) makes the statement `UNKNOWN`, and it can block both ALLOW and DENY. | [IAM-EFFECT]: "The `Effect` value is case sensitive." |
+| POL-003 | The statement matches when `Principal.Federated` (a string or a list) contains `arn:PARTITION:iam::ACCOUNT:oidc-provider/token.actions.githubusercontent.com`. Other principal types (`AWS`, `Service`) and other providers do not match. These are `UNKNOWN`: `Principal: "*"`, a missing `Principal`, the bare host without an ARN, a provider with a custom issuer path (`.../token.actions.githubusercontent.com/SLUG`), and non-string values. The account in the ARN is not checked offline. | [IAM-PRINCIPAL], OIDC federated principals. [IAM-GH]. |
+| POL-004 | `Action` (a string or a list) matches `sts:AssumeRoleWithWebIdentity` case-insensitively, with `*` and `?` wildcards. A missing `Action`, or one with non-string values, is `UNKNOWN`. | [IAM-ACTION]: "The prefix and the action name are case insensitive", and wildcards. |
+| POL-005 | Any other statement element makes the statement `UNKNOWN` unless another element already rules it out. This includes `NotPrincipal`, `NotAction`, `Resource`, `NotResource`, a `Condition` that is not an object of operators, and unknown element names. | Design rule: not modeled. |
+| POL-006 | Note only. An `Allow` for the GitHub provider without a `token.actions.githubusercontent.com:sub` condition is reported, because IAM rejects creating or updating such a policy. | [IAM-GH]: IAM checks that the `sub` condition key "is present and that its value is not solely a wildcard character". |
+
+### Conditions
+
+| ID | Rule | Source |
+|---|---|---|
+| COND-001 | Multiple operators are combined with AND, and so are multiple keys under one operator. Multiple values for one key are combined with OR, or with NOR for negated operators. | [IAM-MULTI]. |
+| COND-002 | Supported string operators: `StringEquals` (case sensitive), `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`. Operator names must match exactly. Case-insensitive comparison is done only for ASCII text; non-ASCII text is `UNKNOWN`. | [IAM-OPS], string condition operators. Case folding of non-ASCII text is not documented. |
+| COND-003 | `StringLike` / `StringNotLike` match the whole value, where `*` matches any sequence and `?` matches one character. Without a wildcard the match is exact. | [IAM-OPS]: "You must specify wildcards to achieve partial string matches." |
+| COND-004 | A key that is not in the request makes a positive operator false and a negated operator true. | [IAM-OPS]: "If the key that you specify in a policy condition is not present in the request context, the values do not match and the condition is false", and the negated case. |
+| COND-005 | `...IfExists` is true when the key is not in the request; otherwise the base operator decides. `IfExists` combined with a set operator, and `NullIfExists`, are `UNKNOWN`. | [IAM-OPS], `...IfExists` condition operators. The combinations are not documented. |
+| COND-006 | `Null` with `"true"` is true when the key is not in the request, and with `"false"` when it is. Any other value is `UNKNOWN`. | [IAM-OPS], "Condition operator to check existence of condition keys". |
+| COND-007 | `ForAllValues` is true and `ForAnyValue` is false when the key is not in the request. On `amr`, which AWS documents as multivalued, they apply to each value. On a present single-valued key they are `UNKNOWN`, and so is a multivalued key without a set operator. | [IAM-SET]: ForAllValues "also returns true if there are no context keys in the request"; ForAnyValue returns false "if the key does not exist"; "Do not use a condition set operator with a single-valued context key"; "Multivalued context keys require a condition set operator." [IAM-KEYS]: `amr` "is multivalued". |
+| COND-008 | With `"Version": "2012-10-17"`, a value containing `${` is a policy variable and is `UNKNOWN`. With `2008-10-17` or no `Version`, it is compared literally. | [IAM-VERSION]: with 2008-10-17, variables "are instead treated as literal strings". |
+| COND-009 | A condition value that is not a string or list of strings, an empty value list, or the same key written twice with different case under one operator is `UNKNOWN`. | Design rule: not documented. |
+| COND-010 | Every other operator (Numeric, Date, Bool, Binary, IP address, ARN, misspelled names) is `UNKNOWN`. | [IAM-KEYS]: each GitHub key "Works with string operators." |
+
+### Condition keys
+
+| ID | Rule | Source |
+|---|---|---|
+| KEY-001 | Condition key names are compared case-insensitively. | [IAM-COND]: "Context key names are not case-sensitive." |
+| KEY-002 | Supported keys are `token.actions.githubusercontent.com:` followed by one of the claims AWS lists. From the Default tab: `amr`, `aud`, `email`, `oaud`, `sub`. From the GitHub tab: `actor`, `actor_id`, `job_workflow_ref`, `repository`, `repository_id`, `repository_owner_id`, `workflow`, `ref`, `environment`, `enterprise_id`. The `aud` key maps to the `azp` claim when the token has one, otherwise to `aud`. `oaud` maps to `aud`. | [IAM-KEYS]. |
+| KEY-003 | Any other key is `UNKNOWN`: `aws:*` and `sts:*` keys, other providers, and GitHub claims AWS does not list (`workflow_ref`, `event_name`, `repository_owner`, `repo_property_*`, ...). What STS does with an unlisted GitHub claim is not documented, so oidcwhy reports neither ALLOW nor DENY because of it. | [IAM-KEYS], GitHub tab. See also the planned lint rule below. |
+| KEY-004 | With `--workflow`, the key values come from the predicted claims. A claim that is absent (for example `environment` for a job without an environment) means the key is not in the request. An `UNKNOWN` claim gives an `UNKNOWN` condition. An ambiguous claim (for example `job_workflow_ref`, tag or branch) is evaluated for every candidate: the condition is known only if all candidates agree. `actor`, `actor_id`, `enterprise_id`, `amr` and `email` are not predicted from workflow files and are `UNKNOWN`. GitHub's claims list has no `azp`, so the `aud` key uses the `aud` claim. | [IAM-KEYS], [OIDC] claims table. The AWS GitHub tab notes that a policy with the `environment` key needs an environment in the workflow. |
+| KEY-005 | With `--claims`, the key values come from the decoded claims. A missing claim means the key is not in the request. A non-string value for a single-valued key is `UNKNOWN`; a list `aud` is `UNKNOWN`, because how STS maps several audiences is not documented. `amr` must be a list of strings. | [IAM-KEYS]. |
+
+### Verdict
+
+| ID | Rule | Source |
+|---|---|---|
+| EVAL-001 | A `Deny` statement that applies gives DENY (explicit deny), whatever the `Allow` statements say. | [IAM-EVAL]: "An explicit deny overrides an explicit allow." |
+| EVAL-002 | If no `Allow` statement applies, or none could, the result is DENY (implicit deny). Role trust policies must allow the principal explicitly. | [IAM-EVAL]: requests are "implicitly denied" by default; "IAM role trust policies ... must explicitly allow access for principals". |
+| EVAL-003 | Three-valued logic: an element that is `UNKNOWN` makes its statement `UNKNOWN` unless another element is false. The result is UNKNOWN when an `Allow` might apply but none surely does, or when a `Deny` might apply and an `Allow` could. UNKNOWN never becomes ALLOW. | Design rule (the project's hard rule). A randomized test checks that every ALLOW or DENY reached with unknown claims holds for all concrete values. |
+| EVAL-004 | ALLOW: at least one `Allow` statement applies and no `Deny` can apply. | [IAM-EVAL]. |
+
+### `explain`
+
+| ID | Rule | Source |
+|---|---|---|
+| EXP-001 | Jobs with `id-token: none` are skipped, because they cannot request a token. So are jobs without an `aws-actions/configure-aws-credentials` step that do not call a reusable workflow. Skipped contexts are listed and are not findings. | [OIDC] (permissions), [CAC]. |
+| EXP-002 | The verdict covers the trust policy only. The OIDC provider's existence and audience (client ID) list, SCPs, RCPs, session policies and the account of the provider ARN are not checked. | Scope. [IAM-EVAL] lists the other policy types. |
+| EXP-003 | Work limit: evaluated contexts × policy weight (statements, actions, conditions and values) must stay at or below 100,000. This is checked before any evaluation, with overflow-safe arithmetic. A policy value or claim value longer than 2,048 characters is `UNKNOWN`. Above the limit, the command exits 2 with a generic message. | Design limit, like WF-002. |
+| EXP-004 | Hint only. When a `sub` condition fails but would match if the policy and the claim used the same `sub` format (legacy vs immutable), the output says so. | SUB rules above. |
+
+Exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 for an input error.
+
 ## Planned rules (not implemented yet)
 
 These have sources in the research, but no code yet. Each will land with tests in a later PR.
 
-- Trust policy keys that GitHub emits but IAM does not list as condition keys: `workflow_ref` and `repo_property_*`. Sources: the [IAM condition keys reference](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) (GitHub tab), the [GitHub changelog of 12 Mar 2026](https://github.blog/changelog/2026-03-12-actions-oidc-tokens-now-support-repository-custom-properties/), and [configure-aws-credentials#1997](https://github.com/aws-actions/configure-aws-credentials/issues/1997) (label `service-limitation`). What STS does at runtime with an unlisted key is **not verified**, so the rule will warn and will not claim a DENY.
+- Trust policy keys that GitHub emits but IAM does not list as condition keys: `workflow_ref` and `repo_property_*`. Sources: the [IAM condition keys reference](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) (GitHub tab), the [GitHub changelog of 12 Mar 2026](https://github.blog/changelog/2026-03-12-actions-oidc-tokens-now-support-repository-custom-properties/), and [configure-aws-credentials#1997](https://github.com/aws-actions/configure-aws-credentials/issues/1997) (label `service-limitation`). What STS does at runtime with an unlisted key is **not verified**, so the rule will warn and will not claim a DENY. Until then, `explain` reports such conditions as `UNKNOWN` (KEY-003).
 - `pull_request_target` is blocked by default in public repositories from 2 Dec 2026. Private and internal repositories and GHES are not affected. Source: [GitHub changelog, 2 Nov 2026](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/).
 
 ## Release notes for later

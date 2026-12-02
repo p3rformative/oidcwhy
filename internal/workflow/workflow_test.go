@@ -130,3 +130,28 @@ func TestParseRejectsTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestParseNullAndEmpty(t *testing.T) {
+	w, err := Parse([]byte("name: null\non: push\njobs:\n  a: {environment: null}\n  b: {environment: {x: 1}}\n  c: {uses: null}\n  d: {runs-on: x}\n  e: {environment: ''}\n"), "x.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.NameInvalid || w.HasName {
+		t.Errorf("name: null: %+v", w)
+	}
+	byID := map[string]Job{}
+	for _, j := range w.Jobs {
+		byID[j.ID] = j
+	}
+	for _, id := range []string{"a", "b", "e"} {
+		if j := byID[id]; !j.EnvironmentUnknown || j.EnvironmentNote == "" {
+			t.Errorf("%s: %+v", id, j)
+		}
+	}
+	if !byID["c"].UsesInvalid {
+		t.Errorf("uses: null: %+v", byID["c"])
+	}
+	if d := byID["d"]; d.EnvironmentUnknown || d.UsesInvalid || d.Environment != "" {
+		t.Errorf("plain job: %+v", d)
+	}
+}

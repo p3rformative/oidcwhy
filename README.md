@@ -2,7 +2,7 @@
 
 **Which claim fails, and why.**
 
-Your GitHub Actions job stops with `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, and nothing says which claim the AWS trust policy rejected. Today oidcwhy reads workflows and predicts a documented subset of each job's OIDC claims. Checking those claims against the trust policy is planned.
+Your GitHub Actions job stops with `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, and nothing says which claim the AWS trust policy rejected. Today oidcwhy reads workflows, predicts a documented subset of each job's OIDC claims, and checks them against the trust policy with a documented subset of IAM.
 
 ![status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange) ![license: MIT](https://img.shields.io/badge/license-MIT-blue)
 
@@ -13,13 +13,14 @@ Your GitHub Actions job stops with `Could not assume role with OIDC: Not authori
 What exists today:
 
 - `oidcwhy sub` predicts the default `sub` claim for one job context. It covers both the legacy and the immutable format, as well as `%3A` encoding.
-- `oidcwhy claims` reads workflow files and predicts the OIDC claims for each job × trigger × environment × ref, including jobs in reusable workflows. Anything the docs do not back is reported as `UNKNOWN`.
-- Offline loaders for repo facts and decoded claims (JSON or YAML) that reject any JWT.
+- `oidcwhy claims` reads workflow files and predicts a documented subset of the OIDC claims for each job × trigger × environment × ref, including jobs in reusable workflows. Anything the docs do not back is reported as `UNKNOWN`.
+- `oidcwhy explain` checks those claims, or decoded claims you pass with `--claims`, against an IAM trust policy. For each job context it prints ALLOW, DENY, or UNKNOWN, and which condition does not match and why. It evaluates a documented subset of IAM; anything outside it is `UNKNOWN`, never ALLOW.
+- Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (JSON) that reject any JWT.
 - Tests built on synthetic fixtures and on the examples in GitHub's documentation.
 
 Attribution for quoted GitHub Docs wording and examples: see [docs/rules.md](docs/rules.md#attribution).
 
-`oidcwhy explain`, the IAM evaluator, lint rules, JSON and SARIF reports for `explain`, and the GitHub Action are planned. Everything below labeled *planned* does not run yet.
+Lint rules, JSON and SARIF reports for `explain`, and the GitHub Action are planned. Everything below labeled *planned* does not run yet.
 
 ## The problem
 
@@ -34,25 +35,30 @@ Attribution for quoted GitHub Docs wording and examples: see [docs/rules.md](doc
 
 The `use_immutable_subject` flag in GitHub's API only records an opt-in. A new repository can show `false` and still emit the immutable format. oidcwhy decides the format from `sub_claim_prefix` or from the creation, rename, or transfer date ([rules SUB-001 to SUB-006](docs/rules.md)).
 
-## Example output (planned)
+## Example output
 
-> **Planned output.** `oidcwhy explain` is not implemented. This mock-up shows the intended shape, with synthetic names and IDs. It will be replaced with real output once the command exists.
+Real output from the current build, with the synthetic fixtures in `testdata/`. The repository was created on 2026-08-03, so GitHub sends the immutable `sub`, and a trust policy written in the legacy format denies the job:
 
 ```text
-$ oidcwhy explain --workflow .github/workflows/deploy.yml --policy trust-policy.json --repo-facts repo.yaml
+$ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.yml --policy testdata/policies/legacy-sub.json --repo-facts testdata/repofacts/new-service-full.yaml
 
-job deploy  (push, ref refs/heads/main)                              DENY
-  statement  AllowDeploy (Allow)
-  condition  StringEquals token.actions.githubusercontent.com:sub
-  expected   repo:example-org/new-service:ref:refs/heads/main
-  actual     repo:example-org@1001/new-service@3003:ref:refs/heads/main
-  why        new-service was created on 2026-08-03, after 2026-07-15, so GitHub
-             emits the immutable sub [SUB-002]
-  fix        - "repo:example-org/new-service:ref:refs/heads/main"
-             + "repo:example-org@1001/new-service@3003:ref:refs/heads/main"
+testdata/workflows/readme/.github/workflows/deploy.yml  job deploy  event push  ref refs/heads/main  environment production
+  id-token   write [PERM-001]
+  verdict    DENY [EVAL-002] implicit deny: no Allow statement applies
+  statement  #1 AllowDeploy (Allow): does not apply
+    condition  StringEquals token.actions.githubusercontent.com:aud  match [COND-002]
+    condition  StringEquals token.actions.githubusercontent.com:sub  NO MATCH [COND-002]
+      policy   repo:example-org/new-service:environment:production
+      claim    repo:example-org@1001/new-service@3003:environment:production [SUB-002 SFX-001]
+      basis    created_at 2026-08-03 is after 2026-07-15
+      why      the policy uses the legacy sub format but the claim uses the immutable format; otherwise the values match [EXP-004]
+
+summary: 1 context: 0 ALLOW, 1 DENY, 0 UNKNOWN, 0 skipped
+scope: trust policy only. The OIDC provider's audience list, SCPs, RCPs
+and other policy types are not checked [EXP-002]
 ```
 
-## How it will work
+## How it works
 
 ```text
 workflow(s) + trust policy + repo facts
@@ -64,14 +70,14 @@ claim prediction per job × trigger × environment × ref   (sub, aud, job_workf
 evaluator for a documented subset of IAM conditions      (UNKNOWN when unsupported, never ALLOW)
         │
         ▼
-report: text, JSON, or SARIF
+report: text (JSON and SARIF planned)
 ```
 
-- **Offline.** oidcwhy makes no network calls and does not need AWS or GitHub credentials. Today the command-line inputs are local files (repo facts in JSON or YAML, and workflow YAML) and flags. A library loader for decoded claims exists; trust-policy input is planned.
+- **Offline.** oidcwhy makes no network calls and does not need AWS or GitHub credentials. The command-line inputs are local files (repo facts and decoded claims in JSON or YAML, workflow YAML, and the trust policy in JSON) and flags.
 - **Deterministic.** There is no LLM in the verdict. The same input always gives the same output.
 - **Sourced.** Every rule cites GitHub or AWS documentation in [docs/rules.md](docs/rules.md).
 
-Only the first stage, claim prediction (`oidcwhy sub` and `oidcwhy claims`), exists today.
+All three stages exist today. `explain` prints text; JSON and SARIF reports for `explain` are planned (`sub` and `claims` already print JSON).
 
 ## Installation
 
@@ -88,20 +94,38 @@ go build -o oidcwhy.exe ./cmd/oidcwhy
 
 ## Usage
 
-### Planned: `oidcwhy explain`
+### Works today: `oidcwhy explain`
 
 ```powershell
-# Predict claims for every job and explain ALLOW / DENY against the trust policy.
+# Predict claims for every job and check them against the trust policy.
 .\oidcwhy.exe explain --workflow .github\workflows\deploy.yml --policy trust-policy.json --repo-facts repo.yaml
 
 # Diagnose one real failure from decoded claims (JSON or YAML), not from a token.
 .\oidcwhy.exe explain --claims claims.json --policy trust-policy.json
-
-# Machine-readable output.
-.\oidcwhy.exe explain --workflow .github\workflows\deploy.yml --policy trust-policy.json --repo-facts repo.yaml --format sarif
 ```
 
-The planned exit codes are 0 for OK, 1 for findings, and 2 for an input error.
+`--policy` takes the trust policy document, or the output of `aws iam get-role`. `explain` accepts the same `--called` and `--ref` flags as `claims`. Jobs with `id-token: none`, and jobs without an `aws-actions/configure-aws-credentials` step, are listed as skipped. Exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 for an input error.
+
+Real output for decoded claims from a pull request, against a policy that allows the repository but denies pull requests (synthetic fixtures):
+
+```text
+$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/policies/immutable-any-ref.json
+
+decoded claims
+  verdict    DENY [EVAL-001] explicit deny: statement #2 applies, and an explicit deny overrides any allow
+  statement  #1 AllowRepo (Allow): applies
+    condition  StringEquals token.actions.githubusercontent.com:aud  match [COND-002]
+    condition  StringLike token.actions.githubusercontent.com:sub  match [COND-003]
+  statement  #2 DenyPullRequests (Deny): applies
+    condition  StringLike token.actions.githubusercontent.com:sub  match [COND-003]
+      policy   *:pull_request
+      claim    repo:example-org@1001/new-service@3003:pull_request [KEY-005]
+
+scope: trust policy only. The OIDC provider's audience list, SCPs, RCPs
+and other policy types are not checked [EXP-002]
+```
+
+ALLOW only means the trust policy allows the request. The provider's audience list, SCPs, RCPs, and other policy types are not checked. Machine-readable output (`--format json` and `--format sarif`) is planned.
 
 ### Works today: `oidcwhy sub`
 
@@ -179,9 +203,9 @@ Every rule ID is explained, with its source, in [docs/rules.md](docs/rules.md).
 
 ## Limits and non-goals
 
-- **Not a replacement for IAM Access Analyzer** or a full IAM simulator. The IAM evaluator is not implemented yet. When it lands, an unsupported operator or key will be `UNKNOWN`, never ALLOW.
+- **Not a replacement for IAM Access Analyzer** or a full IAM simulator. The evaluator covers a documented subset of IAM: the string condition operators, `IfExists`, `Null`, and `ForAllValues`/`ForAnyValue` where the docs define the result, on the GitHub condition keys AWS lists. An unsupported operator or key is `UNKNOWN`, never ALLOW. It checks the trust policy only.
 - **No LLM** anywhere in the verdict.
-- **No signed JWTs.** oidcwhy does not accept, verify, or decode compact JWTs. If a file or flag value looks like a JWT, it is rejected with a clear error and is not printed, logged, or written. A valid token can be replayed until it expires. Decoded claims in JSON or YAML can be loaded by the library; trust-policy input is planned.
+- **No signed JWTs.** oidcwhy does not accept, verify, or decode compact JWTs. If a file or flag value looks like a JWT, it is rejected with a clear error and is not printed, logged, or written. A valid token can be replayed until it expires. Decoded claims in JSON or YAML are accepted by `oidcwhy explain --claims`.
 - **GitHub Actions → AWS only.** IRSA/EKS, other CI providers, and other clouds are out of scope for the MVP.
 - **Not in the MVP:** CloudTrail events, session tags, forks, and resource control policies.
 - **GitHub Enterprise Server:** immutable subjects and the `pull_request_target` default block do not apply to GHES, and oidcwhy does not model GHES.
