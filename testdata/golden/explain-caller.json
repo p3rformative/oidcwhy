@@ -1,0 +1,366 @@
+{
+  "schema": "oidcwhy.explain/v1",
+  "tool": {
+    "name": "oidcwhy",
+    "version": "0.0.0-dev"
+  },
+  "input": "workflows",
+  "scope": "trust policy only. The OIDC provider's audience list, SCPs, RCPs and other policy types are not checked [EXP-002]",
+  "contexts": [
+    {
+      "workflow": "testdata/workflows/caller/.github/workflows/call-shared.yml",
+      "job": "deploy",
+      "called_job": "deploy",
+      "uses": "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2",
+      "event": "push",
+      "ref": "refs/heads/main",
+      "environment": "production",
+      "id_token": "write",
+      "id_token_rule": "PERM-004",
+      "verdict": "ALLOW",
+      "rule": "EVAL-004",
+      "reason": "Allow statement #1 applies and no Deny applies (trust policy only)",
+      "statements": [
+        {
+          "index": 1,
+          "sid": "AllowRepo",
+          "effect": "Allow",
+          "applies": "true",
+          "principal": {
+            "result": "true",
+            "reason": "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
+          },
+          "action": {
+            "result": "true",
+            "reason": "matches sts:AssumeRoleWithWebIdentity [POL-004]"
+          },
+          "conditions": [
+            {
+              "operator": "StringEquals",
+              "key": "token.actions.githubusercontent.com:aud",
+              "result": "true",
+              "rule": "COND-002",
+              "policy_values": [
+                "sts.amazonaws.com"
+              ],
+              "claim": {
+                "name": "aud",
+                "kind": "present",
+                "values": [
+                  "sts.amazonaws.com"
+                ],
+                "rules": [
+                  "AUD-001"
+                ],
+                "notes": [
+                  "configure-aws-credentials default audience"
+                ]
+              }
+            },
+            {
+              "operator": "StringLike",
+              "key": "token.actions.githubusercontent.com:sub",
+              "result": "true",
+              "rule": "COND-003",
+              "policy_values": [
+                "repo:example-org@1001/new-service@3003:*"
+              ],
+              "claim": {
+                "name": "sub",
+                "kind": "present",
+                "values": [
+                  "repo:example-org@1001/new-service@3003:environment:production"
+                ],
+                "rules": [
+                  "SUB-002",
+                  "SFX-001"
+                ],
+                "reason": "created_at 2026-08-03 is after 2026-07-15"
+              }
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "sid": "DenyPullRequests",
+          "effect": "Deny",
+          "applies": "false",
+          "principal": {
+            "result": "true",
+            "reason": "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
+          },
+          "action": {
+            "result": "true",
+            "reason": "matches sts:AssumeRoleWithWebIdentity [POL-004]"
+          },
+          "conditions": [
+            {
+              "operator": "StringLike",
+              "key": "token.actions.githubusercontent.com:sub",
+              "result": "false",
+              "rule": "COND-003",
+              "policy_values": [
+                "*:pull_request"
+              ],
+              "claim": {
+                "name": "sub",
+                "kind": "present",
+                "values": [
+                  "repo:example-org@1001/new-service@3003:environment:production"
+                ],
+                "rules": [
+                  "SUB-002",
+                  "SFX-001"
+                ],
+                "reason": "created_at 2026-08-03 is after 2026-07-15"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "workflow": "testdata/workflows/caller/.github/workflows/call-shared.yml",
+      "job": "deploy",
+      "called_job": "notify",
+      "uses": "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2",
+      "event": "push",
+      "ref": "refs/heads/main",
+      "id_token": "none",
+      "id_token_rule": "PERM-004",
+      "verdict": "SKIPPED",
+      "rule": "EXP-001",
+      "reason": "id-token is none, so the job cannot request an OIDC token",
+      "notes": [
+        "id-token is none: this job cannot request an OIDC token"
+      ]
+    },
+    {
+      "workflow": "testdata/workflows/caller/.github/workflows/call-shared.yml",
+      "job": "deploy-local",
+      "uses": "./.github/workflows/local-reusable.yml",
+      "event": "push",
+      "ref": "refs/heads/main",
+      "id_token": "write",
+      "id_token_rule": "PERM-004",
+      "verdict": "UNKNOWN",
+      "rule": "EVAL-003",
+      "reason": "Deny statement #2 may apply; whether it does is unknown, so the result cannot be ALLOW",
+      "statements": [
+        {
+          "index": 1,
+          "sid": "AllowRepo",
+          "effect": "Allow",
+          "applies": "unknown",
+          "principal": {
+            "result": "true",
+            "reason": "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
+          },
+          "action": {
+            "result": "true",
+            "reason": "matches sts:AssumeRoleWithWebIdentity [POL-004]"
+          },
+          "conditions": [
+            {
+              "operator": "StringEquals",
+              "key": "token.actions.githubusercontent.com:aud",
+              "result": "unknown",
+              "rule": "KEY-004",
+              "reason": "the claim value is unknown",
+              "policy_values": [
+                "sts.amazonaws.com"
+              ],
+              "claim": {
+                "name": "aud",
+                "kind": "unknown",
+                "rules": [
+                  "AUD-002"
+                ],
+                "notes": [
+                  "no aws-actions/configure-aws-credentials step; the audience depends on the tool that requests the token"
+                ]
+              }
+            },
+            {
+              "operator": "StringLike",
+              "key": "token.actions.githubusercontent.com:sub",
+              "result": "unknown",
+              "rule": "KEY-004",
+              "reason": "the claim value is unknown",
+              "policy_values": [
+                "repo:example-org@1001/new-service@3003:*"
+              ],
+              "claim": {
+                "name": "sub",
+                "kind": "unknown",
+                "rules": [
+                  "SFX-001"
+                ],
+                "notes": [
+                  "environment unknown: environment is set in the called workflow; pass it with --called"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "sid": "DenyPullRequests",
+          "effect": "Deny",
+          "applies": "unknown",
+          "principal": {
+            "result": "true",
+            "reason": "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
+          },
+          "action": {
+            "result": "true",
+            "reason": "matches sts:AssumeRoleWithWebIdentity [POL-004]"
+          },
+          "conditions": [
+            {
+              "operator": "StringLike",
+              "key": "token.actions.githubusercontent.com:sub",
+              "result": "unknown",
+              "rule": "KEY-004",
+              "reason": "the claim value is unknown",
+              "policy_values": [
+                "*:pull_request"
+              ],
+              "claim": {
+                "name": "sub",
+                "kind": "unknown",
+                "rules": [
+                  "SFX-001"
+                ],
+                "notes": [
+                  "environment unknown: environment is set in the called workflow; pass it with --called"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "called workflow not provided; claims for its jobs are partial"
+      ]
+    },
+    {
+      "workflow": "testdata/workflows/caller/.github/workflows/call-shared.yml",
+      "job": "deploy-pinned",
+      "uses": "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@0123456789abcdef0123456789abcdef01234567",
+      "event": "push",
+      "ref": "refs/heads/main",
+      "id_token": "unknown",
+      "id_token_rule": "PERM-004",
+      "verdict": "UNKNOWN",
+      "rule": "EVAL-003",
+      "reason": "Deny statement #2 may apply; whether it does is unknown, so the result cannot be ALLOW",
+      "statements": [
+        {
+          "index": 1,
+          "sid": "AllowRepo",
+          "effect": "Allow",
+          "applies": "unknown",
+          "principal": {
+            "result": "true",
+            "reason": "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
+          },
+          "action": {
+            "result": "true",
+            "reason": "matches sts:AssumeRoleWithWebIdentity [POL-004]"
+          },
+          "conditions": [
+            {
+              "operator": "StringEquals",
+              "key": "token.actions.githubusercontent.com:aud",
+              "result": "unknown",
+              "rule": "KEY-004",
+              "reason": "the claim value is unknown",
+              "policy_values": [
+                "sts.amazonaws.com"
+              ],
+              "claim": {
+                "name": "aud",
+                "kind": "unknown",
+                "rules": [
+                  "AUD-002"
+                ],
+                "notes": [
+                  "no aws-actions/configure-aws-credentials step; the audience depends on the tool that requests the token"
+                ]
+              }
+            },
+            {
+              "operator": "StringLike",
+              "key": "token.actions.githubusercontent.com:sub",
+              "result": "unknown",
+              "rule": "KEY-004",
+              "reason": "the claim value is unknown",
+              "policy_values": [
+                "repo:example-org@1001/new-service@3003:*"
+              ],
+              "claim": {
+                "name": "sub",
+                "kind": "unknown",
+                "rules": [
+                  "SFX-001"
+                ],
+                "notes": [
+                  "environment unknown: environment is set in the called workflow; pass it with --called"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "sid": "DenyPullRequests",
+          "effect": "Deny",
+          "applies": "unknown",
+          "principal": {
+            "result": "true",
+            "reason": "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
+          },
+          "action": {
+            "result": "true",
+            "reason": "matches sts:AssumeRoleWithWebIdentity [POL-004]"
+          },
+          "conditions": [
+            {
+              "operator": "StringLike",
+              "key": "token.actions.githubusercontent.com:sub",
+              "result": "unknown",
+              "rule": "KEY-004",
+              "reason": "the claim value is unknown",
+              "policy_values": [
+                "*:pull_request"
+              ],
+              "claim": {
+                "name": "sub",
+                "kind": "unknown",
+                "rules": [
+                  "SFX-001"
+                ],
+                "notes": [
+                  "environment unknown: environment is set in the called workflow; pass it with --called"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "called workflow not provided; claims for its jobs are partial",
+        "the calling job has no permissions key; the docs say the called workflow then gets the default GITHUB_TOKEN permissions"
+      ]
+    }
+  ],
+  "summary": {
+    "contexts": 4,
+    "allow": 1,
+    "deny": 0,
+    "unknown": 2,
+    "skipped": 1,
+    "budget_exhausted": 0
+  }
+}

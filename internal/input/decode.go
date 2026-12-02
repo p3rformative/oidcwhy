@@ -13,9 +13,9 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// maxInputBytes bounds every input file. Trust policies, claims, and repo facts
+// MaxInputBytes bounds every input file. Trust policies, claims, and repo facts
 // are small; a larger file is almost certainly the wrong file.
-const maxInputBytes = 1 << 20
+const MaxInputBytes = 1 << 20
 
 // ReadFile reads any oidcwhy input file with the same guards as the typed
 // loaders: size limit and JWT rejection before parsing.
@@ -29,13 +29,13 @@ func readGuarded(path string) ([]byte, error) {
 		return nil, openError(err)
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxInputBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, MaxInputBytes+1))
 	if err != nil {
 		return nil, errors.New("cannot read input file")
 	}
 	n := len(data)
-	if n > maxInputBytes {
-		return nil, fmt.Errorf("input file is larger than %d bytes", maxInputBytes)
+	if n > MaxInputBytes {
+		return nil, fmt.Errorf("input file is larger than %d bytes", MaxInputBytes)
 	}
 	if err := RejectJWT(data); err != nil {
 		return nil, err

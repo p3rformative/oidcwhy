@@ -1,0 +1,115 @@
+{
+  "schema": "oidcwhy.explain/v1",
+  "tool": {
+    "name": "oidcwhy",
+    "version": "0.0.0-dev"
+  },
+  "input": "claims",
+  "scope": "trust policy only. The OIDC provider's audience list, SCPs, RCPs and other policy types are not checked [EXP-002]",
+  "contexts": [
+    {
+      "verdict": "DENY",
+      "rule": "EVAL-001",
+      "reason": "explicit deny: statement #2 applies, and an explicit deny overrides any allow",
+      "statements": [
+        {
+          "index": 1,
+          "sid": "AllowRepo",
+          "effect": "Allow",
+          "applies": "true",
+          "principal": {
+            "result": "true",
+            "reason": "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
+          },
+          "action": {
+            "result": "true",
+            "reason": "matches sts:AssumeRoleWithWebIdentity [POL-004]"
+          },
+          "conditions": [
+            {
+              "operator": "StringEquals",
+              "key": "token.actions.githubusercontent.com:aud",
+              "result": "true",
+              "rule": "COND-002",
+              "policy_values": [
+                "sts.amazonaws.com"
+              ],
+              "claim": {
+                "name": "aud",
+                "kind": "present",
+                "values": [
+                  "sts.amazonaws.com"
+                ],
+                "rules": [
+                  "KEY-005"
+                ]
+              }
+            },
+            {
+              "operator": "StringLike",
+              "key": "token.actions.githubusercontent.com:sub",
+              "result": "true",
+              "rule": "COND-003",
+              "policy_values": [
+                "repo:example-org@1001/new-service@3003:*"
+              ],
+              "claim": {
+                "name": "sub",
+                "kind": "present",
+                "values": [
+                  "repo:example-org@1001/new-service@3003:pull_request"
+                ],
+                "rules": [
+                  "KEY-005"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "sid": "DenyPullRequests",
+          "effect": "Deny",
+          "applies": "true",
+          "principal": {
+            "result": "true",
+            "reason": "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
+          },
+          "action": {
+            "result": "true",
+            "reason": "matches sts:AssumeRoleWithWebIdentity [POL-004]"
+          },
+          "conditions": [
+            {
+              "operator": "StringLike",
+              "key": "token.actions.githubusercontent.com:sub",
+              "result": "true",
+              "rule": "COND-003",
+              "policy_values": [
+                "*:pull_request"
+              ],
+              "claim": {
+                "name": "sub",
+                "kind": "present",
+                "values": [
+                  "repo:example-org@1001/new-service@3003:pull_request"
+                ],
+                "rules": [
+                  "KEY-005"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "contexts": 1,
+    "allow": 0,
+    "deny": 1,
+    "unknown": 0,
+    "skipped": 0,
+    "budget_exhausted": 0
+  }
+}

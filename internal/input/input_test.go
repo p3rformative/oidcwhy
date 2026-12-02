@@ -111,7 +111,7 @@ func TestRepoFactsValidation(t *testing.T) {
 
 func TestFileTooLarge(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "big.yaml")
-	if err := os.WriteFile(p, []byte(strings.Repeat("a", maxInputBytes+1)), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(strings.Repeat("a", MaxInputBytes+1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadRepoFacts(p); err == nil || !strings.Contains(err.Error(), "larger than") {

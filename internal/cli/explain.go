@@ -16,10 +16,17 @@ import (
 
 const exitFindings = 1
 
-// principalInferenceNote is printed when a Deny applies only through "*"
-// (POL-003). The verdict stays DENY.
-const principalInferenceNote = "AWS does not explicitly document that this Deny covers the caller of AssumeRoleWithWebIdentity; " +
-	"oidcwhy reads \"*\" as all principals, so the verdict stays DENY [POL-003]"
+// principalInferenceNote is printed when a Deny can apply only through "*"
+// (POL-003). It names the verdict only when the Deny surely applies: a Deny
+// that may apply makes the result UNKNOWN (EVAL-003), not DENY.
+func principalInferenceNote(applies iam.Tri) string {
+	const base = "AWS does not explicitly document that this Deny covers the caller of AssumeRoleWithWebIdentity; " +
+		"oidcwhy reads \"*\" as all principals, "
+	if applies == iam.True {
+		return base + "so this Deny applies and the verdict is DENY [POL-003]"
+	}
+	return base + "so this Deny may apply and the result cannot be ALLOW [POL-003]"
+}
 
 const scopeNote = "scope: trust policy only. The OIDC provider's audience list, SCPs, RCPs\n" +
 	"and other policy types are not checked [EXP-002]"
@@ -47,7 +54,9 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 	fs.Var(&calledArgs, "called", "reusable workflow as USES=FILE (repeatable)")
 	factsPath := fs.String("repo-facts", "", "repo facts file (JSON or YAML)")
 	ref := fs.String("ref", "", "full git ref to use wherever the workflow does not decide it")
-	policyPath := fs.String("policy", "", "trust policy JSON, or the output of aws iam get-role")
+	policyPath := fs.String("policy", "", "trust policy JSON, aws iam get-role output, or terraform show -json output")
+	tfAddress := fs.String("tf-address", "", "aws_iam_role address in terraform show -json output")
+	format := fs.String("format", "text", "text, json or sarif")
 	claimsPath := fs.String("claims", "", "decoded claims (JSON or YAML), never a token")
 	roleARN := fs.String("role-arn", "", "ARN of the role the trust policy belongs to (checks the provider's account)")
 	fail := func(msg any) int { fmt.Fprintln(stderr, "oidcwhy explain:", msg); return exitInput }
@@ -69,12 +78,14 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 		return fail("pass --workflow (with --repo-facts) or --claims")
 	case *claimsPath == "" && *factsPath == "":
 		return fail("--repo-facts is required with --workflow")
+	case *format != "text" && *format != "json" && *format != "sarif":
+		return fail("--format must be text, json or sarif")
 	}
 	pdata, err := input.ReadFile(*policyPath)
 	if err != nil {
 		return fail(fmt.Sprintf("--policy: %v", err))
 	}
-	pol, err := iam.ParsePolicy(pdata)
+	pol, err := iam.ParsePolicyInput(pdata, *tfAddress)
 	if err != nil {
 		return fail(fmt.Sprintf("--policy: %v", err))
 	}
@@ -83,7 +94,7 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 		case !iam.ValidRoleARN(*roleARN):
 			return fail("--role-arn must be an IAM role ARN (arn:aws:iam::ACCOUNT:role/NAME)")
 		case pol.RoleARNRaw != "" && pol.RoleARNRaw != *roleARN:
-			return fail("--role-arn does not match Role.Arn in the get-role output")
+			return fail("--role-arn does not match the role ARN in --policy (Role.Arn, or arn in the Terraform output)")
 		}
 		pol.RoleARN = *roleARN
 	}
@@ -96,6 +107,10 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 		r, err := explain.Claims(pol, c)
 		if err != nil {
 			return fail(err)
+		}
+		if *format != "text" {
+			rep := report{claims: true, policyPath: *policyPath, pol: pol, outs: []explain.Outcome{{Result: &r}}}
+			return rep.write(stdout, *format)
 		}
 		fmt.Fprintln(stdout, "decoded claims")
 		writeResult(stdout, pol, r)
@@ -138,6 +153,10 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 	outs, err := explain.Contexts(pol, ctxs)
 	if err != nil {
 		return fail(err)
+	}
+	if *format != "text" {
+		rep := report{policyPath: *policyPath, pol: pol, outs: outs}
+		return rep.write(stdout, *format)
 	}
 	if len(outs) == 0 {
 		fmt.Fprintln(stdout, "no job contexts (workflows that only declare workflow_call get their claims from the caller)")
@@ -223,7 +242,7 @@ func writeResult(w io.Writer, p iam.Policy, r iam.Result) {
 			fmt.Fprintf(w, "    principal  %s %s\n", triWord(s.Principal), s.PrincipalReason)
 		}
 		if inferred {
-			fmt.Fprintf(w, "      [INF]    %s\n", principalInferenceNote)
+			fmt.Fprintf(w, "      [INF]    %s\n", principalInferenceNote(s.Applies))
 		}
 		if s.Action != iam.True {
 			fmt.Fprintf(w, "    action     %s %s\n", triWord(s.Action), s.ActionReason)

@@ -1,0 +1,80 @@
+{
+  "schema": "oidcwhy.explain/v1",
+  "tool": {
+    "name": "oidcwhy",
+    "version": "0.0.0-dev"
+  },
+  "input": "claims",
+  "scope": "trust policy only. The OIDC provider's audience list, SCPs, RCPs and other policy types are not checked [EXP-002]",
+  "contexts": [
+    {
+      "verdict": "DENY",
+      "rule": "EVAL-002",
+      "reason": "implicit deny: no Allow statement applies",
+      "statements": [
+        {
+          "index": 1,
+          "sid": "AllowDeploy",
+          "effect": "Allow",
+          "applies": "false",
+          "principal": {
+            "result": "true",
+            "reason": "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
+          },
+          "action": {
+            "result": "true",
+            "reason": "matches sts:AssumeRoleWithWebIdentity [POL-004]"
+          },
+          "conditions": [
+            {
+              "operator": "StringEquals",
+              "key": "token.actions.githubusercontent.com:aud",
+              "result": "true",
+              "rule": "COND-002",
+              "policy_values": [
+                "sts.amazonaws.com"
+              ],
+              "claim": {
+                "name": "aud",
+                "kind": "present",
+                "values": [
+                  "sts.amazonaws.com"
+                ],
+                "rules": [
+                  "KEY-005"
+                ]
+              }
+            },
+            {
+              "operator": "StringEquals",
+              "key": "token.actions.githubusercontent.com:sub",
+              "result": "false",
+              "rule": "COND-002",
+              "policy_values": [
+                "repo:example-org/new-service:environment:production"
+              ],
+              "claim": {
+                "name": "sub",
+                "kind": "present",
+                "values": [
+                  "repo:example-org@1001/new-service@3003:ref:refs/heads/main"
+                ],
+                "rules": [
+                  "KEY-005"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "contexts": 1,
+    "allow": 0,
+    "deny": 1,
+    "unknown": 0,
+    "skipped": 0,
+    "budget_exhausted": 0
+  }
+}
