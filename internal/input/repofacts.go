@@ -21,6 +21,10 @@ type RepoFacts struct {
 	OwnerID int64  `json:"owner_id,omitempty" yaml:"owner_id,omitempty"`
 	RepoID  int64  `json:"repo_id,omitempty" yaml:"repo_id,omitempty"`
 
+	// DefaultBranch is the branch name (not a ref), used for events whose
+	// GITHUB_REF is the default branch (schedule, pull_request_target).
+	DefaultBranch string `json:"default_branch,omitempty" yaml:"default_branch,omitempty"`
+
 	// CreatedAt, RenamedAt and TransferredAt accept YYYY-MM-DD or RFC 3339.
 	// GitHub has no offline source for rename/transfer dates; the user supplies them.
 	CreatedAt     string `json:"created_at,omitempty" yaml:"created_at,omitempty"`
@@ -72,6 +76,9 @@ func (f RepoFacts) Validate() error {
 	}
 	if !repoName.MatchString(f.Repo) || f.Repo == "." || f.Repo == ".." {
 		return fmt.Errorf("repo facts: repo must contain only letters, digits, '.', '-' or '_'")
+	}
+	if strings.HasPrefix(f.DefaultBranch, "refs/") || strings.ContainsAny(f.DefaultBranch, " :") {
+		return fmt.Errorf("repo facts: default_branch must be a bare branch name such as main")
 	}
 	if f.OwnerID < 0 || f.RepoID < 0 {
 		return fmt.Errorf("repo facts: owner_id and repo_id must be positive")

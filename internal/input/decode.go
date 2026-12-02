@@ -17,6 +17,10 @@ import (
 // are small; a larger file is almost certainly the wrong file.
 const maxInputBytes = 1 << 20
 
+// ReadFile reads any oidcwhy input file with the same guards as the typed
+// loaders: size limit and JWT rejection before parsing.
+func ReadFile(path string) ([]byte, error) { return readGuarded(path) }
+
 // readGuarded reads a file, enforces the size limit, and rejects JWTs before
 // any parser sees the bytes.
 func readGuarded(path string) ([]byte, error) {

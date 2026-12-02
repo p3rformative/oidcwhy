@@ -186,3 +186,85 @@ func TestEscapedTokenInFactsFile(t *testing.T) {
 		})
 	}
 }
+
+func TestClaimsCommand(t *testing.T) {
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "call-shared.yml")
+	lib := filepath.Join("..", "..", "testdata", "workflows", "library", ".github", "workflows", "aws-deploy.yml")
+	called := "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2=" + lib
+	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--called", called)
+	if code != 0 {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	for _, s := range []string{
+		"job deploy -> deploy  event push",
+		"sub                  repo:example-org@1001/new-service@3003:environment:production [SUB-002 SFX-001]",
+		"job_workflow_ref     one of example-platform/shared-workflows/.github/workflows/aws-deploy.yml@refs/tags/v2 | ",
+	} {
+		if !strings.Contains(out, s) {
+			t.Errorf("missing %q in:\n%s", s, out)
+		}
+	}
+	code, out, _ = run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--format", "json")
+	var v struct {
+		Contexts []map[string]any `json:"contexts"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &v) != nil || len(v.Contexts) == 0 {
+		t.Fatalf("json: exit %d", code)
+	}
+}
+
+func TestClaimsInputErrors(t *testing.T) {
+	facts := fixture("new-service-full.yaml")
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	for _, args := range [][]string{
+		{"claims", "--repo-facts", facts},
+		{"claims", "--workflow", wf},
+		{"claims", "--workflow", wf, "--repo-facts", facts, "--format", "sarif"},
+		{"claims", "--workflow", "missing-secret-name.yml", "--repo-facts", facts},
+		{"claims", "--workflow", wf, "--repo-facts", facts, "--called", "noequals"},
+		{"claims", "--workflow", wf, "--repo-facts", facts, "--ref", "main"},
+		{"claims", "--workflow", wf, "--repo-facts", facts, "--bogus-flag"},
+	} {
+		code, out, errs := run(args...)
+		if code != 2 {
+			t.Errorf("%v: exit %d", args, code)
+		}
+		if strings.Contains(out+errs, "missing-secret-name") || strings.Contains(out+errs, "bogus-flag") {
+			t.Errorf("%v: echoed input: %q", args, errs)
+		}
+	}
+	tok := token()
+	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", facts, "--called", "x="+tok)
+	if code != 2 {
+		t.Fatalf("exit %d", code)
+	}
+	assertNoToken(t, tok, out, errs)
+}
+
+// The README labels these blocks as real output; keep them true.
+func TestReadmeRealOutputMatches(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfDir := filepath.Join("..", "..", "testdata", "workflows")
+	_, claimsOut, _ := run("claims",
+		"--workflow", filepath.Join(wfDir, "caller", ".github", "workflows", "call-shared.yml"),
+		"--called", "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2="+filepath.Join(wfDir, "library", ".github", "workflows", "aws-deploy.yml"),
+		"--repo-facts", fixture("new-service-full.yaml"))
+	_, subOut, _ := run("sub", "--repo-facts", fixture("new-repo-after-cutoff.yaml"), "--event", "push", "--ref", "refs/heads/main")
+	for _, out := range []string{claimsOut, subOut} {
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			line = strings.TrimPrefix(line, "../../")
+			if line == "" || strings.HasPrefix(line, "  note:") {
+				continue
+			}
+			if strings.HasPrefix(line, "testdata/") && !strings.Contains(line, "job deploy -> deploy") {
+				break // README shows only the first context
+			}
+			if !strings.Contains(string(readme), line) {
+				t.Errorf("README is missing real output line %q", line)
+			}
+		}
+	}
+}
