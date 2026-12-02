@@ -1,0 +1,91 @@
+{
+  "format_version": "1.0",
+  "terraform_version": "1.9.8",
+  "values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_iam_openid_connect_provider.github",
+          "mode": "managed",
+          "type": "aws_iam_openid_connect_provider",
+          "name": "github",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "arn": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
+            "url": "https://token.actions.githubusercontent.com",
+            "client_id_list": [
+              "sts.amazonaws.com"
+            ]
+          },
+          "sensitive_values": {
+            "client_id_list": [
+              false
+            ]
+          }
+        },
+        {
+          "address": "aws_iam_role.deploy",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "deploy",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "assume_role_policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AllowDeploy\",\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\"token.actions.githubusercontent.com:aud\":\"sts.amazonaws.com\",\"token.actions.githubusercontent.com:sub\":\"repo:example-org/new-service:environment:production\"}}}]}",
+            "description": "",
+            "force_detach_policies": false,
+            "max_session_duration": 3600,
+            "name": "example-deploy",
+            "path": "/",
+            "permissions_boundary": null,
+            "tags": {
+              "team": "example"
+            },
+            "arn": "arn:aws:iam::123456789012:role/example-deploy",
+            "id": "example-deploy",
+            "unique_id": "AROAEXAMPLEEXAMPLE0001",
+            "create_date": "2026-08-03T00:00:00Z"
+          },
+          "sensitive_values": {
+            "tags": {}
+          }
+        }
+      ],
+      "child_modules": [
+        {
+          "address": "module.ci",
+          "resources": [
+            {
+              "address": "module.ci.aws_iam_role.this",
+              "mode": "managed",
+              "type": "aws_iam_role",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "values": {
+                "assume_role_policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AllowRepo\",\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\"token.actions.githubusercontent.com:aud\":\"sts.amazonaws.com\"},\"StringLike\":{\"token.actions.githubusercontent.com:sub\":\"repo:example-org@1001/new-service@3003:*\"}}},{\"Sid\":\"DenyPullRequests\",\"Effect\":\"Deny\",\"Principal\":{\"Federated\":\"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringLike\":{\"token.actions.githubusercontent.com:sub\":\"*:pull_request\"}}}]}",
+                "description": "",
+                "force_detach_policies": false,
+                "max_session_duration": 3600,
+                "name": "example-ci",
+                "path": "/",
+                "permissions_boundary": null,
+                "tags": {
+                  "team": "example"
+                },
+                "arn": "arn:aws:iam::123456789012:role/example-ci",
+                "id": "example-ci",
+                "unique_id": "AROAEXAMPLEEXAMPLE0001",
+                "create_date": "2026-08-03T00:00:00Z"
+              },
+              "sensitive_values": {
+                "tags": {}
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

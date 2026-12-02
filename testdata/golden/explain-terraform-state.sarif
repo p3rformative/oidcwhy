@@ -1,0 +1,68 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "oidcwhy",
+          "version": "0.0.0-dev",
+          "informationUri": "https://github.com/p3rformative/oidcwhy",
+          "rules": [
+            {
+              "id": "EVAL-002",
+              "name": "ImplicitDeny",
+              "shortDescription": {
+                "text": "No Allow statement in the trust policy applies, so the role cannot be assumed (implicit deny)."
+              },
+              "helpUri": "https://github.com/p3rformative/oidcwhy/blob/main/docs/rules.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "EVAL-002",
+          "ruleIndex": 0,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "DENY [EVAL-002] implicit deny: no Allow statement applies. Context: decoded claims. Statement #1 (Allow): StringEquals token.actions.githubusercontent.com:sub is NO MATCH; claim repo:example-org@1001/new-service@3003:ref:refs/heads/main [KEY-005]; policy repo:example-org/new-service:environment:production."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "testdata/terraform/state.json"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "oidcwhyContext/v1": "4c6357781a059db897cd3c1b0c81df7eb5e37be1e5543b6812e77f15e1a2f751"
+          },
+          "properties": {
+            "verdict": "DENY"
+          }
+        }
+      ],
+      "properties": {
+        "oidcwhy": {
+          "input": "claims",
+          "scope": "trust policy only. The OIDC provider's audience list, SCPs, RCPs and other policy types are not checked [EXP-002]",
+          "summary": {
+            "contexts": 1,
+            "allow": 0,
+            "deny": 1,
+            "unknown": 0,
+            "skipped": 0,
+            "budget_exhausted": 0
+          }
+        }
+      }
+    }
+  ]
+}

@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/p3rformative/oidcwhy/internal/claims"
 )
 
 func fixture(name string) string {
@@ -348,6 +351,12 @@ func TestReadmeExplainOutputMatches(t *testing.T) {
 				"--policy", filepath.Join(root, "testdata", "policies", "immutable-any-ref.json"), "--role-arn", roleARN},
 			1,
 		},
+		{
+			"$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/terraform/state.json",
+			[]string{"explain", "--claims", filepath.Join(root, "testdata", "claims", "pull-request.json"),
+				"--policy", filepath.Join(root, "testdata", "terraform", "state.json")},
+			1,
+		},
 	}
 	for _, r := range runs {
 		code, out, errs := run(r.args...)
@@ -411,7 +420,8 @@ func TestExplainInputErrors(t *testing.T) {
 		"claims and wf":      {"explain", "--policy", pol, "--claims", claimsFile, "--workflow", wf},
 		"claims and facts":   {"explain", "--policy", pol, "--claims", claimsFile, "--repo-facts", fixture("new-service-full.yaml")},
 		"wf without facts":   {"explain", "--policy", pol, "--workflow", wf},
-		"unknown flag":       {"explain", "--format", "sarif", "--policy", pol, "--claims", claimsFile},
+		"unknown flag":       {"explain", "--output", "sarif", "--policy", pol, "--claims", claimsFile},
+		"bad format":         {"explain", "--format", "xml", "--policy", pol, "--claims", claimsFile},
 		"positional":         {"explain", "--policy", pol, "--claims", claimsFile, "extra"},
 		"missing policy":     {"explain", "--policy", "does-not-exist.json", "--claims", claimsFile},
 		"yaml policy":        {"explain", "--policy", fixture("new-service-full.yaml"), "--claims", claimsFile},
@@ -496,7 +506,7 @@ func TestExplainWorkLimit(t *testing.T) {
 
 func TestHelpText(t *testing.T) {
 	_, out, _ := run("help")
-	for _, want := range []string{"documented subset of the OIDC claims", "at most 10,000 contexts", "explain --policy FILE [--role-arn ARN] --claims FILE", "--role-arn", "never a token",
+	for _, want := range []string{"documented subset of the OIDC claims", "at most 10,000 contexts", "explain --policy FILE [--tf-address ADDRESS] [--role-arn ARN] --claims FILE", "--role-arn", "never a token",
 		// Deferred item of PR 3 (Creativo): the limits are listed.
 		"8,192 characters", "64 KiB", "64 MiB", "256 characters", "oidcwhy lint"} {
 		if !strings.Contains(out, want) {
@@ -587,10 +597,10 @@ func TestExplainCompareBudget(t *testing.T) {
 	// comparison budget. R&D proposed evaluating it with UNKNOWN results once
 	// a run-time counter runs out; the brief asks for a check before
 	// evaluation and exit 2, which oidcwhy does.
-	assertGenericExit2(t, "T4 trimmed review input", "too long to compare",
+	assertGenericExit2(t, "T4 trimmed review input", "comparing the policy with 36 job contexts could take more than 50,000,000 steps",
 		"explain", "--workflow", slowWorkflow(t, 36), "--repo-facts", facts, "--policy", slowPolicy(t, "StringLike", "sub", 7), "--role-arn", roleARN)
 	// T5: --claims with long amr values against adversarial patterns.
-	assertGenericExit2(t, "T5 claims", "too long to compare",
+	assertGenericExit2(t, "T5 claims", "comparing these decoded claims with the policy could take more than 50,000,000 steps",
 		"explain", "--claims", amrClaimsFile(t, 30, 2000), "--policy", slowPolicy(t, "ForAnyValue:StringLike", "amr", 7), "--role-arn", roleARN)
 }
 
@@ -709,7 +719,7 @@ func TestUsesWithEwIsNotAToken(t *testing.T) {
 }
 
 // POL-003 follow-up: a Deny that applies through "*" prints the principal
-// reason with an [INF] note, and the verdict stays DENY.
+// reason with an [INF] note, and the verdict is still DENY.
 func TestExplainDenyStarNote(t *testing.T) {
 	const provider = `{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}`
 	allow := `{"Effect":"Allow","Principal":` + provider + `,"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org/*"}}}`
@@ -726,7 +736,7 @@ func TestExplainDenyStarNote(t *testing.T) {
 		"verdict    DENY [EVAL-001]",
 		"principal  match a \"*\" principal covers all principals, including the caller of AssumeRoleWithWebIdentity [POL-003]",
 		"[INF]    AWS does not explicitly document that this Deny covers the caller of AssumeRoleWithWebIdentity",
-		"the verdict stays DENY [POL-003]",
+		"so this Deny applies and the verdict is DENY [POL-003]",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
@@ -784,10 +794,10 @@ func TestLintCommand(t *testing.T) {
 		}
 	}
 	// Policy only, and workflow only.
-	if code, out, _ := run("lint", "--policy", policyFixture("lint-workflow-ref.json")); code != 1 || !strings.Contains(out, "summary: 1 warnings") {
+	if code, out, _ := run("lint", "--policy", policyFixture("lint-workflow-ref.json")); code != 1 || !strings.Contains(out, "summary: 1 warning\n") {
 		t.Errorf("policy only: exit %d\n%s", code, out)
 	}
-	if code, out, _ := run("lint", "--workflow", lintWorkflow(), "--repo-facts", fixture("new-service-full.yaml")); code != 1 || !strings.Contains(out, "summary: 1 warnings") {
+	if code, out, _ := run("lint", "--workflow", lintWorkflow(), "--repo-facts", fixture("new-service-full.yaml")); code != 1 || !strings.Contains(out, "summary: 1 warning\n") {
 		t.Errorf("workflow only: exit %d\n%s", code, out)
 	}
 	// Nothing to report: exit 0.
@@ -860,4 +870,92 @@ func TestReadmeLintOutputMatches(t *testing.T) {
 	if !strings.Contains(string(readme), block) {
 		t.Errorf("README does not contain the real output block:\n%s", block)
 	}
+}
+
+// B4: the streamed JSON is byte for byte what json.Encoder wrote before.
+func TestClaimsJSONStreamMatchesEncoder(t *testing.T) {
+	wfDir := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows")
+	_, out, errs := run("claims", "--workflow", filepath.Join(wfDir, "deploy.yml"), "--workflow", filepath.Join(wfDir, "release.yml"),
+		"--repo-facts", fixture("new-service-full.yaml"), "--format", "json")
+	if errs != "" {
+		t.Fatal(errs)
+	}
+	var v struct {
+		Repo     string            `json:"repo"`
+		Contexts []json.RawMessage `json:"contexts"`
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil || len(v.Contexts) == 0 {
+		t.Fatalf("%v %d", err, len(v.Contexts))
+	}
+	var full map[string]any
+	_ = json.Unmarshal([]byte(out), &full)
+	var want bytes.Buffer
+	enc := json.NewEncoder(&want)
+	enc.SetIndent("", "  ")
+	// Re-encode through the typed shape to keep key order.
+	type ctxs struct {
+		Repo     string            `json:"repo"`
+		Contexts []json.RawMessage `json:"contexts"`
+	}
+	if err := enc.Encode(ctxs{v.Repo, v.Contexts}); err != nil {
+		t.Fatal(err)
+	}
+	if want.String() != out {
+		t.Errorf("streamed JSON differs from json.Encoder output")
+	}
+	for _, c := range []struct {
+		name string
+		in   []claims.Context
+		want string
+	}{
+		{"nil", nil, "{\n  \"repo\": \"o/r\",\n  \"contexts\": null\n}\n"},
+		{"empty", []claims.Context{}, "{\n  \"repo\": \"o/r\",\n  \"contexts\": []\n}\n"},
+	} {
+		var b bytes.Buffer
+		if err := writeClaimsJSON(&b, "o/r", c.in); err != nil || b.String() != c.want {
+			t.Errorf("%s: %q %v", c.name, b.String(), err)
+		}
+	}
+}
+
+// B4: over the cap, the JSON report stops at the cap instead of being built
+// whole in memory first.
+func TestClaimsJSONStopsAtCap(t *testing.T) {
+	defer func(n int) { maxOutput = n }(maxOutput)
+	wf := bigWorkflow(t, 100, 100)
+	alloc := func() (uint64, int, string, string) {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--format", "json")
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc, code, out, errs
+	}
+	full, code, out, _ := alloc() // under the default cap: the whole report
+	if code != 0 || len(out) < 20<<20 {
+		t.Fatalf("full run: exit %d, %d bytes", code, len(out))
+	}
+	maxOutput = 64 << 10
+	capped, code, out, errs := alloc()
+	if code != 2 || out != "" || !strings.Contains(errs, "larger than") {
+		t.Fatalf("exit %d stdout %d stderr %q", code, len(out), errs)
+	}
+	t.Logf("allocated: full report %d MB, capped %d MB", full>>20, capped>>20)
+	if capped*3 > full {
+		t.Errorf("capped run allocated %d bytes, full run %d: the report was built past the cap", capped, full)
+	}
+}
+
+func bigWorkflow(t *testing.T, nBranches, nJobs int) string {
+	t.Helper()
+	branches := make([]string, nBranches)
+	for i := range branches {
+		branches[i] = fmt.Sprintf("b%03d", i)
+	}
+	var jobs strings.Builder
+	for i := 0; i < nJobs; i++ {
+		fmt.Fprintf(&jobs, "  j%03d:\n    runs-on: x\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v6\n", i)
+	}
+	return writeTemp(t, "big.yml", "on:\n  push:\n    branches: ["+strings.Join(branches, ",")+
+		"]\npermissions: {id-token: write}\njobs:\n"+jobs.String())
 }
