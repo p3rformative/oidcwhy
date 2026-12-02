@@ -1,0 +1,11 @@
+{
+  "aud": "sts.amazonaws.com",
+  "iss": "https://token.actions.githubusercontent.com",
+  "sub": "repo:example-org@1001/new-service@3003:ref:refs/heads/main",
+  "repository": "example-org/new-service",
+  "repository_id": "3003",
+  "repository_owner": "example-org",
+  "repository_owner_id": "1001",
+  "ref": "refs/heads/main",
+  "event_name": "push"
+}

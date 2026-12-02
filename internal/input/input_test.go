@@ -1,0 +1,130 @@
+package input
+
+import (
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeJWT builds an unsigned, obviously synthetic token at test time so no
+// token-shaped string is committed to the repository.
+func fakeJWT() string {
+	enc := base64.RawURLEncoding
+	h := enc.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	p := enc.EncodeToString([]byte(`{"sub":"repo:example-org/example-repo:ref:refs/heads/main"}`))
+	s := enc.EncodeToString([]byte("not-a-signature"))
+	return h + "." + p + "." + s
+}
+
+func TestRejectJWTEverywhere(t *testing.T) {
+	tok := fakeJWT()
+	inputs := map[string]string{
+		"bare":       tok,
+		"bearer":     "Authorization: Bearer " + tok,
+		"json value": `{"sub":"x","token":"` + tok + `"}`,
+		"yaml value": "sub: x\ntoken: " + tok + "\n",
+		"empty sig":  strings.TrimSuffix(tok, tok[strings.LastIndex(tok, ".")+1:]),
+		"repo facts": "owner: example-org\nrepo: r\nsub_claim_prefix: " + tok + "\n",
+	}
+	for name, in := range inputs {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseClaims([]byte(in))
+			if !errors.Is(err, ErrJWTRejected) {
+				t.Fatalf("ParseClaims err = %v, want ErrJWTRejected", err)
+			}
+			_, err = ParseRepoFacts([]byte(in))
+			if !errors.Is(err, ErrJWTRejected) {
+				t.Fatalf("ParseRepoFacts err = %v, want ErrJWTRejected", err)
+			}
+			if strings.Contains(err.Error(), tok[:20]) {
+				t.Fatal("error message echoes the token")
+			}
+		})
+	}
+}
+
+func TestLoadClaimsFileWithJWTIsRejectedAndNotEchoed(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "token.txt")
+	if err := os.WriteFile(p, []byte(fakeJWT()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadClaims(p)
+	if !errors.Is(err, ErrJWTRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), "eyJ") {
+		t.Fatal("error echoes token bytes")
+	}
+}
+
+func TestLoadDecodedClaims(t *testing.T) {
+	c, err := LoadClaims(filepath.Join("..", "..", "testdata", "claims", "decoded.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub, _ := c.String("sub"); sub != "repo:example-org@1001/new-service@3003:ref:refs/heads/main" {
+		t.Fatalf("sub = %q", sub)
+	}
+	y, err := ParseClaims([]byte("sub: repo:example-org/r:pull_request\naud: sts.amazonaws.com\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aud, _ := y.String("aud"); aud != "sts.amazonaws.com" {
+		t.Fatalf("aud = %q", aud)
+	}
+}
+
+func TestClaimsValidation(t *testing.T) {
+	for name, in := range map[string]string{
+		"empty":       "",
+		"no sub":      `{"aud":"sts.amazonaws.com"}`,
+		"sub not str": `{"sub": 5}`,
+		"bad json":    `{"sub":`,
+		"yaml list":   "- a\n- b\n",
+	} {
+		if _, err := ParseClaims([]byte(in)); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}
+
+func TestRepoFactsValidation(t *testing.T) {
+	for name, in := range map[string]string{
+		"missing repo":  "owner: example-org\n",
+		"unknown field": "owner: example-org\nrepo: r\nimmutable: true\n",
+		"bad date":      "owner: example-org\nrepo: r\ncreated_at: last tuesday\n",
+		"slash in repo": "owner: example-org\nrepo: a/b\n",
+		"negative id":   `{"owner":"example-org","repo":"r","repo_id":-1}`,
+	} {
+		if _, err := ParseRepoFacts([]byte(in)); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}
+
+func TestFileTooLarge(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "big.yaml")
+	if err := os.WriteFile(p, []byte(strings.Repeat("a", maxInputBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRepoFacts(p); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// PowerShell's ConvertTo-Json writes null for missing API fields.
+func TestRepoFactsAcceptsNulls(t *testing.T) {
+	in := `{"owner":"example-org","repo":"r","owner_id":1001,"repo_id":2002,"created_at":"2026-08-03T17:04:00Z",` +
+		`"use_default":true,"include_claim_keys":null,"use_immutable_subject":null,"sub_claim_prefix":null}`
+	f, err := ParseRepoFacts([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.UseImmutableSubject != nil || f.SubClaimPrefix != "" || f.IncludeClaimKeys != nil {
+		t.Fatalf("nulls not treated as absent: %+v", f)
+	}
+}
