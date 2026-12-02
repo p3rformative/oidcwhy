@@ -8,7 +8,7 @@ Your GitHub Actions job stops with `Could not assume role with OIDC: Not authori
 
 ## Status
 
-**Pre-alpha. Not usable yet.** There is no release, no installer, and no GitHub Action.
+**Pre-alpha. Not usable yet.** There is no release and no installer.
 
 What exists today:
 
@@ -17,11 +17,12 @@ What exists today:
 - `oidcwhy explain` checks those claims, or decoded claims you pass with `--claims`, against an IAM trust policy. For each job context it prints ALLOW, DENY, or UNKNOWN, and which condition does not match and why, as text, JSON or SARIF 2.1.0. It evaluates a documented subset of IAM; anything outside it is `UNKNOWN`, never ALLOW.
 - `oidcwhy lint` warns about trust-policy conditions on claims AWS does not list for GitHub (`workflow_ref`, `repo_property_*`, others) and about jobs that run on `pull_request_target` and have, or may have, `id-token: write`. According to GitHub's changelog of 2 November 2026, GitHub blocks that event by default in public repositories from 2 December 2026.
 - Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (a policy document, `aws iam get-role` output, or `terraform show -json` output) that reject compact JWTs (see [limits](#limits-and-non-goals) for the forms they do not detect).
+- A composite GitHub Action (`action.yml`) that builds oidcwhy from source and runs `oidcwhy explain` (see [GitHub Action](#github-action)).
 - Tests built on synthetic fixtures and on the examples in GitHub's documentation.
 
 Attribution for quoted GitHub Docs and AWS documentation wording: see [docs/rules.md](docs/rules.md#attribution).
 
-The GitHub Action is planned. Everything below labeled *planned* does not run yet.
+A static binary release is planned. Everything below labeled *planned* does not run yet.
 
 ## The problem
 
@@ -82,7 +83,7 @@ All three stages exist today. `explain` prints text, JSON (`--format json`) or S
 
 ## Installation
 
-Not available yet. A static binary and a GitHub Action are planned for v0.1.
+No binary release yet; a static binary is planned for v0.1. The [GitHub Action](#github-action) builds from source.
 
 Contributors can build from source with Go 1.25 or newer:
 
@@ -259,6 +260,36 @@ changes a verdict, and this is not a security review [LINT-001 to LINT-004]
 ```
 
 Every rule ID is explained, with its source, in [docs/rules.md](docs/rules.md).
+
+### GitHub Action
+
+`action.yml` is a composite action. It sets up Go with `actions/setup-go` (pinned to a commit SHA), builds oidcwhy from the action's own source, and runs `oidcwhy explain` with the inputs below. It needs no AWS or GitHub credentials and asks for no permissions; the job only needs `contents: read` to check out the files it reads. Building downloads the Go module dependency (`go.yaml.in/yaml/v4`) from the Go module proxy, checked against `go.sum`; oidcwhy itself makes no network calls.
+
+```yaml
+permissions:
+  contents: read
+
+jobs:
+  oidcwhy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: p3rformative/oidcwhy@<commit SHA>
+        with:
+          policy: trust-policy.json            # or get-role output, or terraform show -json output
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            .github/workflows/deploy.yml
+          repo-facts: repo.yaml
+          format: sarif                         # text, json or sarif
+          output: oidcwhy.sarif                 # empty prints the report to the log
+```
+
+Inputs: `policy` (required), `workflows` (one path per line) with `repo-facts`, or `claims`; `called` (one `USES=FILE` per line), `ref`, `role-arn`, `tf-address`, `format` (default `sarif`), `output` (default `oidcwhy.sarif`), `fail-on-findings` (default `true`: fail the step when any context is DENY or UNKNOWN; an input error always fails it) and `go-version` (default `1.27.x`). Outputs: `exit-code` (0, 1 or 2, as for the command) and `report` (the report path). Inputs reach the script as environment variables and are passed as separate arguments, never interpolated into the script.
+
+Pin the action to a full commit SHA. While this repository is private, other repositories can use the action only if its Actions settings make it accessible to them ([GitHub Docs: sharing actions from a private repository](https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories)). The workflow `.github/workflows/action-test.yml` runs the action on the synthetic fixtures in CI. Uploading the SARIF file to GitHub code scanning (which needs `security-events: write` and `github/codeql-action/upload-sarif`) has not been tested with oidcwhy.
 
 ## Limits and non-goals
 

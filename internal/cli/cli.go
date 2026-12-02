@@ -77,7 +77,6 @@ Limits (an input over a limit is an input error, exit 2, unless noted):
                  (that comparison is UNKNOWN); glob matching has a budget of %s
                  steps per run, after which comparisons are UNKNOWN (not exit 2)
 
-Planned, not in this build: a GitHub Action.
 `, thousands(claims.MaxContexts), strconv.Itoa(input.MaxInputBytes>>20),
 	thousands(iam.MaxPolicyChars), iam.MaxStatements,
 	input.MaxClaimsBytes>>10, input.MaxClaims, input.MaxClaimsValues,
