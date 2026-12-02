@@ -1,0 +1,30 @@
+# Synthetic workflow for oidcwhy tests. Not run by GitHub (outside the repo-root .github/).
+name: Deploy
+on:
+  push:
+    branches: [main]
+    tags: [v1.0.0]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@0123456789abcdef0123456789abcdef01234567
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/example-ci
+          aws-region: us-east-1
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://example.com
+    steps:
+      - uses: aws-actions/configure-aws-credentials@0123456789abcdef0123456789abcdef01234567
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/example-deploy
+          aws-region: us-east-1
+          audience: sts.amazonaws.com
