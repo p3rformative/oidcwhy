@@ -1,0 +1,15 @@
+# Synthetic workflow for the lint example. Not run by GitHub (outside the repo-root .github/).
+name: Triage
+on:
+  pull_request_target:
+    types: [opened]
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: aws-actions/configure-aws-credentials@0123456789abcdef0123456789abcdef01234567
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/example-triage
+          aws-region: us-east-1

@@ -15,12 +15,13 @@ What exists today:
 - `oidcwhy sub` predicts the default `sub` claim for one job context. It covers both the legacy and the immutable format, as well as `%3A` encoding.
 - `oidcwhy claims` reads workflow files and predicts a documented subset of the OIDC claims for each job × trigger × environment × ref, including jobs in reusable workflows. Anything the docs do not back is reported as `UNKNOWN`.
 - `oidcwhy explain` checks those claims, or decoded claims you pass with `--claims`, against an IAM trust policy. For each job context it prints ALLOW, DENY, or UNKNOWN, and which condition does not match and why. It evaluates a documented subset of IAM; anything outside it is `UNKNOWN`, never ALLOW.
-- Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (JSON) that reject any JWT.
+- `oidcwhy lint` warns about trust-policy conditions on claims AWS does not list for GitHub (`workflow_ref`, `repo_property_*`, others) and about jobs with `id-token` that run on `pull_request_target`, which GitHub blocks by default in public repositories from 2 December 2026.
+- Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (JSON) that reject compact JWTs (see [limits](#limits-and-non-goals) for the forms they do not detect).
 - Tests built on synthetic fixtures and on the examples in GitHub's documentation.
 
 Attribution for quoted GitHub Docs and AWS documentation wording: see [docs/rules.md](docs/rules.md#attribution).
 
-Lint rules, JSON and SARIF reports for `explain`, and the GitHub Action are planned. Everything below labeled *planned* does not run yet.
+JSON and SARIF reports for `explain` and the GitHub Action are planned. Everything below labeled *planned* does not run yet.
 
 ## The problem
 
@@ -104,7 +105,7 @@ go build -o oidcwhy.exe ./cmd/oidcwhy
 .\oidcwhy.exe explain --claims claims.json --policy trust-policy.json --role-arn arn:aws:iam::123456789012:role/example-deploy
 ```
 
-`--policy` takes the trust policy document, or the output of `aws iam get-role`. If `AssumeRolePolicyDocument` arrives as a string (for example URL-encoded JSON) instead of a JSON object, oidcwhy rejects the file with exit 2; decode it and pass the policy document itself. The provider ARN's partition and account must match the role's, so pass the role's ARN with `--role-arn`, or use the get-role output, which carries it in `Role.Arn`; without it the principal is UNKNOWN, so the verdict cannot be ALLOW. A policy document longer than IAM's maximum of 8,192 characters (whitespace not counted), or a claims file larger than 64 KiB, is rejected with exit 2. `explain` accepts the same `--called` and `--ref` flags as `claims`. Jobs with `id-token: none`, and jobs without an `aws-actions/configure-aws-credentials` step, are listed as skipped. Exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 for an input error.
+`--policy` takes the trust policy document, or the output of `aws iam get-role`. If `AssumeRolePolicyDocument` arrives as a string (for example URL-encoded JSON) instead of a JSON object, oidcwhy rejects the file with exit 2; decode it and pass the policy document itself. The provider ARN's partition and account must match the role's, so pass the role's ARN with `--role-arn`, or use the get-role output, which carries it in `Role.Arn`; without it the principal is UNKNOWN, so the verdict cannot be ALLOW. A policy document longer than IAM's maximum of 8,192 characters (whitespace not counted), or a claims file larger than 64 KiB, is rejected with exit 2. `explain` accepts the same `--called` and `--ref` flags as `claims`. A `Deny` that applies only through a `"*"` principal is DENY, and the report says with an `[INF]` note that AWS does not explicitly document that case for `AssumeRoleWithWebIdentity` (POL-003). Jobs with `id-token: none`, and jobs without an `aws-actions/configure-aws-credentials` step, are listed as skipped. Exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 for an input error.
 
 Real output for decoded claims from a pull request, against a policy that allows the repository but denies pull requests (synthetic fixtures):
 
@@ -199,13 +200,55 @@ testdata/workflows/caller/.github/workflows/call-shared.yml  job deploy -> deplo
   job_workflow_ref     one of example-platform/shared-workflows/.github/workflows/aws-deploy.yml@refs/tags/v2 | example-platform/shared-workflows/.github/workflows/aws-deploy.yml@refs/heads/v2 [JWR-001] (a release tag wins over a branch with the same name; which one exists is not known offline)
 ```
 
+### Works today: `oidcwhy lint`
+
+`oidcwhy lint` prints warnings; it never changes what `explain` answers. Pass a trust policy (`--policy`), workflows (`--workflow` with `--repo-facts`, and `--called` as in `claims`), or both. Exit codes: 0 if there is no warning, 1 if there is any, 2 for an input error.
+
+| Rule | Warns about |
+|---|---|
+| LINT-001 | A condition on `workflow_ref`. GitHub emits that claim; AWS's list of condition keys for GitHub does not include it. |
+| LINT-002 | A condition on `repo_property_*`, which GitHub emits for repository custom properties; AWS's list does not include them. |
+| LINT-003 | A condition on any other claim of the GitHub provider that AWS's list does not include (`event_name`, `repository_owner`, ...). |
+| LINT-004 | A job that runs on `pull_request_target` and has, or may have, `id-token: write`. From 2 December 2026, GitHub blocks `pull_request_target` by default in public repositories. oidcwhy does not know whether the repository is public, so it reports every such job. |
+
+Real output (synthetic fixtures):
+
+```text
+$ oidcwhy lint --policy testdata/policies/lint-workflow-ref.json --workflow testdata/workflows/lint/.github/workflows/triage.yml --repo-facts testdata/repofacts/new-service-full.yaml
+
+LINT-001 warning: policy statement #1 AllowByWorkflow
+  at       StringEquals token.actions.githubusercontent.com:workflow_ref
+  message  GitHub emits workflow_ref, but AWS's list of condition keys for GitHub does not include
+           it. What STS does with an unlisted key is not documented, so oidcwhy treats this
+           condition as UNKNOWN [KEY-003]. job_workflow_ref and workflow are different claims and
+           are in AWS's list: job_workflow_ref is the reference path of the reusable workflow for
+           jobs that call one, and workflow is the workflow's name.
+
+LINT-004 warning: workflow testdata/workflows/lint/.github/workflows/triage.yml, job label
+  at       on: pull_request_target
+  message  The job has id-token: write [PERM-001]. From 2 December 2026, according to GitHub's
+           changelog of 2 November 2026, GitHub Actions blocks pull_request_target by default in
+           public repositories, unless an Actions event policy allows it. Private and internal
+           repositories and GitHub Enterprise Server are not affected. oidcwhy does not know
+           whether the repository is public, so it reports every such job.
+
+summary: 2 warnings
+scope: warnings about inputs oidcwhy cannot evaluate or that GitHub changes. A warning never
+changes a verdict, and this is not a security review [LINT-001 to LINT-004]
+```
+
 Every rule ID is explained, with its source, in [docs/rules.md](docs/rules.md).
 
 ## Limits and non-goals
 
 - **Not a replacement for IAM Access Analyzer** or a full IAM simulator. The evaluator covers a documented subset of IAM: the string condition operators, `IfExists`, `Null`, and `ForAllValues`/`ForAnyValue` where the docs define the result, on the GitHub condition keys AWS lists. An unsupported operator or key is `UNKNOWN`, never ALLOW. It checks the trust policy only.
 - **No LLM** anywhere in the verdict.
-- **No signed JWTs.** oidcwhy does not accept, verify, or decode compact JWTs. If a file or flag value looks like a JWT, it is rejected with a clear error and is not printed, logged, or written. A valid token can be replayed until it expires. Decoded claims in JSON or YAML are accepted by `oidcwhy explain --claims`.
+- **No signed JWTs.** oidcwhy does not accept, verify, or decode compact JWTs. If a file or flag value looks like a JWT, it is rejected with a clear error and is not printed, logged, or written. A valid token can be replayed until it expires. Decoded claims in JSON or YAML are accepted by `oidcwhy explain --claims`. The check is a pattern for the compact serialization, meant to stop an accidental paste; it is not a secret scanner and does not stop someone who disguises a token. It does not detect (IN-001):
+  - a compact JWS whose payload does not start with `ey` or `ew` (base64 of `{` followed by `"`, a space or a line break), such as a plain-text, array or binary payload, a payload that starts with a space or a byte order mark, or a nested JWT;
+  - a compact JWS whose payload is `{}` (`e30`);
+  - the JWS JSON serialization, a token with its dots percent-encoded or replaced, a token split across lines, and a token inside another base64 string;
+  - anything that is not a JWT, such as a GitHub or AWS access key.
+- **Limits.** A trust policy over 8,192 characters (whitespace not counted), a claims file over 64 KiB, and more than 10,000 job contexts are input errors (exit 2). A report over 64 MiB is not printed (exit 2): a run at the 10,000-context limit measured 9.7 MB as text and 28.6 MB as JSON. In text output each value is cut to 256 characters and each list to 8 values. `oidcwhy help` lists all of them; each is explained in EXP-003 in [docs/rules.md](docs/rules.md).
 - **GitHub Actions → AWS only.** IRSA/EKS, other CI providers, and other clouds are out of scope for the MVP.
 - **Not in the MVP:** CloudTrail events, session tags, forks, and resource control policies.
 - **GitHub Enterprise Server:** immutable subjects and the `pull_request_target` default block do not apply to GHES, and oidcwhy does not model GHES.

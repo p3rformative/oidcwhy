@@ -496,7 +496,9 @@ func TestExplainWorkLimit(t *testing.T) {
 
 func TestHelpText(t *testing.T) {
 	_, out, _ := run("help")
-	for _, want := range []string{"documented subset of the OIDC claims", "at most 10,000 contexts", "explain --policy FILE [--role-arn ARN] --claims FILE", "--role-arn", "never a token"} {
+	for _, want := range []string{"documented subset of the OIDC claims", "at most 10,000 contexts", "explain --policy FILE [--role-arn ARN] --claims FILE", "--role-arn", "never a token",
+		// Deferred item of PR 3 (Creativo): the limits are listed.
+		"8,192 characters", "64 KiB", "64 MiB", "256 characters", "oidcwhy lint"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help is missing %q", want)
 		}
@@ -631,7 +633,7 @@ func TestOutputCap(t *testing.T) {
 		"explain": {"explain", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--policy", policyFixture("legacy-sub.json"), "--role-arn", roleARN},
 	} {
 		code, out, errs := run(args...)
-		if code != 2 || out != "" || !strings.Contains(errs, "larger than 4 MiB") {
+		if code != 2 || out != "" || !strings.Contains(errs, "larger than 64 MiB") {
 			t.Errorf("%s: exit %d stdout %d bytes stderr %q", name, code, len(out), errs)
 		}
 	}
@@ -703,5 +705,159 @@ func TestUsesWithEwIsNotAToken(t *testing.T) {
 	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"))
 	if code != 0 || !strings.Contains(out, "example-org/new-service/.github/workflows/deploy.yml@main") {
 		t.Errorf("exit %d %q", code, errs)
+	}
+}
+
+// POL-003 follow-up: a Deny that applies through "*" prints the principal
+// reason with an [INF] note, and the verdict stays DENY.
+func TestExplainDenyStarNote(t *testing.T) {
+	const provider = `{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}`
+	allow := `{"Effect":"Allow","Principal":` + provider + `,"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org/*"}}}`
+	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	withDeny := func(cond string) string {
+		return writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":[`+allow+
+			`,{"Effect":"Deny","Principal":"*","Action":"sts:AssumeRoleWithWebIdentity"`+cond+`}]}`)
+	}
+	code, out, errs := run("explain", "--claims", claimsFile, "--policy", withDeny(""), "--role-arn", roleARN)
+	if code != 1 || errs != "" {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	for _, want := range []string{
+		"verdict    DENY [EVAL-001]",
+		"principal  match a \"*\" principal covers all principals, including the caller of AssumeRoleWithWebIdentity [POL-003]",
+		"[INF]    AWS does not explicitly document that this Deny covers the caller of AssumeRoleWithWebIdentity",
+		"the verdict stays DENY [POL-003]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	// A Deny that cannot apply (its condition is false) prints no note.
+	noMatch := `,"Condition":{"StringEquals":{"token.actions.githubusercontent.com:sub":"repo:example-org/other:ref:refs/heads/main"}}`
+	_, out, _ = run("explain", "--claims", claimsFile, "--policy", withDeny(noMatch), "--role-arn", roleARN)
+	if strings.Contains(out, "[INF]") {
+		t.Errorf("note printed for a Deny that does not apply:\n%s", out)
+	}
+}
+
+// B2: a run at the 10,000-context limit fits the output cap, as text and as
+// JSON (the report was refused at 4 MiB before).
+func TestClaimsAtContextLimitFitsCap(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a 10,000-context report")
+	}
+	branches := make([]string, 100)
+	for i := range branches {
+		branches[i] = fmt.Sprintf("b%03d", i)
+	}
+	var jobs strings.Builder
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&jobs, "  j%03d:\n    runs-on: x\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v6\n", i)
+	}
+	wf := writeTemp(t, "big.yml", "on:\n  push:\n    branches: ["+strings.Join(branches, ",")+
+		"]\npermissions: {id-token: write}\njobs:\n"+jobs.String())
+	for _, format := range []string{"text", "json"} {
+		code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--format", format)
+		if code != 0 || errs != "" {
+			t.Fatalf("%s: exit %d stderr %q", format, code, errs)
+		}
+		if len(out) <= 4<<20 || len(out) > MaxOutputBytes {
+			t.Errorf("%s: %d bytes, want between 4 MiB and the cap", format, len(out))
+		}
+	}
+}
+
+func lintWorkflow() string {
+	return filepath.Join("..", "..", "testdata", "workflows", "lint", ".github", "workflows", "triage.yml")
+}
+
+func TestLintCommand(t *testing.T) {
+	code, out, errs := run("lint", "--policy", policyFixture("lint-workflow-ref.json"),
+		"--workflow", lintWorkflow(), "--repo-facts", fixture("new-service-full.yaml"))
+	if code != 1 || errs != "" {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	for _, want := range []string{"LINT-001 warning: policy statement #1 AllowByWorkflow", "LINT-004 warning: workflow ", "job label",
+		"summary: 2 warnings", "never\nchanges a verdict"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	// Policy only, and workflow only.
+	if code, out, _ := run("lint", "--policy", policyFixture("lint-workflow-ref.json")); code != 1 || !strings.Contains(out, "summary: 1 warnings") {
+		t.Errorf("policy only: exit %d\n%s", code, out)
+	}
+	if code, out, _ := run("lint", "--workflow", lintWorkflow(), "--repo-facts", fixture("new-service-full.yaml")); code != 1 || !strings.Contains(out, "summary: 1 warnings") {
+		t.Errorf("workflow only: exit %d\n%s", code, out)
+	}
+	// Nothing to report: exit 0.
+	if code, out, _ := run("lint", "--policy", policyFixture("immutable-any-ref.json"),
+		"--workflow", filepath.Join("..", "..", "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml"),
+		"--repo-facts", fixture("new-service-full.yaml")); code != 0 || !strings.Contains(out, "summary: 0 warnings") {
+		t.Errorf("clean: exit %d\n%s", code, out)
+	}
+}
+
+// A warning never changes a verdict: explain on the same policy still gives
+// UNKNOWN for the unlisted key, never ALLOW (KEY-003).
+func TestLintDoesNotChangeVerdicts(t *testing.T) {
+	code, out, _ := run("explain", "--claims", filepath.Join("..", "..", "testdata", "claims", "decoded.json"),
+		"--policy", policyFixture("lint-workflow-ref.json"), "--role-arn", roleARN)
+	if code != 1 || !strings.Contains(out, "verdict    UNKNOWN") || strings.Contains(out, "verdict    ALLOW") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+func TestLintInputErrors(t *testing.T) {
+	good := policyFixture("lint-workflow-ref.json")
+	facts := fixture("new-service-full.yaml")
+	for name, args := range map[string][]string{
+		"no input":                 {"lint"},
+		"workflow without facts":   {"lint", "--workflow", lintWorkflow()},
+		"facts without workflow":   {"lint", "--policy", good, "--repo-facts", facts},
+		"called without workflow":  {"lint", "--policy", good, "--called", "a=b"},
+		"bad called":               {"lint", "--workflow", lintWorkflow(), "--repo-facts", facts, "--called", "nope"},
+		"positional":               {"lint", "--policy", good, "extra"},
+		"unknown flag":             {"lint", "--format", "json"},
+		"missing policy file":      {"lint", "--policy", filepath.Join(t.TempDir(), "none.json")},
+		"policy with a token":      {"lint", "--policy", writeTemp(t, "p.json", `{"x":"`+token()+`"}`)},
+		"workflow with a token":    {"lint", "--workflow", writeTemp(t, "w.yml", "on: push\n# "+token()+"\njobs: {a: {runs-on: x}}\n"), "--repo-facts", facts},
+		"policy is not a document": {"lint", "--policy", writeTemp(t, "p.json", `[1]`)},
+		"duplicate key in policy":  {"lint", "--policy", writeTemp(t, "p.json", `{"Version":"2012-10-17","Version":"2012-10-17"}`)},
+	} {
+		code, out, errs := run(args...)
+		if code != 2 || out != "" {
+			t.Errorf("%s: exit %d stdout %q stderr %q", name, code, out, errs)
+		}
+		assertNoToken(t, token(), out, errs)
+	}
+}
+
+func TestLintOutputCap(t *testing.T) {
+	defer func(n int) { maxOutput = n }(maxOutput)
+	maxOutput = 100
+	code, out, errs := run("lint", "--policy", policyFixture("lint-workflow-ref.json"))
+	if code != 2 || out != "" || !strings.Contains(errs, "larger than 64 MiB") {
+		t.Errorf("exit %d stdout %q stderr %q", code, out, errs)
+	}
+}
+
+func TestReadmeLintOutputMatches(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join("..", "..")
+	code, out, errs := run("lint", "--policy", filepath.Join(root, "testdata", "policies", "lint-workflow-ref.json"),
+		"--workflow", filepath.Join(root, "testdata", "workflows", "lint", ".github", "workflows", "triage.yml"),
+		"--repo-facts", fixture("new-service-full.yaml"))
+	if code != 1 {
+		t.Fatalf("exit %d, stderr %q", code, errs)
+	}
+	out = strings.ReplaceAll(out, filepath.ToSlash(root)+"/", "")
+	shown := "$ oidcwhy lint --policy testdata/policies/lint-workflow-ref.json --workflow testdata/workflows/lint/.github/workflows/triage.yml --repo-facts testdata/repofacts/new-service-full.yaml"
+	block := "```text\n" + shown + "\n\n" + out + "```\n"
+	if !strings.Contains(string(readme), block) {
+		t.Errorf("README does not contain the real output block:\n%s", block)
 	}
 }

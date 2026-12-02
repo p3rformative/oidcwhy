@@ -201,9 +201,9 @@ Actualizado el 1 dic 2026. Estas preguntas estaban también en el README; se mov
 ### Lo que la revisión del 1 dic 2026 añadió al MVP
 
 - El predictor del `sub` decide el formato con `sub_claim_prefix` o con la fecha de creación, rename o transferencia (después del 15 jul 2026), no solo con `use_immutable_subject`. Implementado; ver `docs/rules.md` (SUB-001 a SUB-006).
-- Mensaje específico cuando la trust policy usa `workflow_ref` o `repo_property_*`, que no aparecen en la tabla de condition keys de IAM. Pendiente.
+- Mensaje específico cuando la trust policy usa `workflow_ref` o `repo_property_*`, que no aparecen en la tabla de condition keys de IAM. Implementado; ver `docs/rules.md` (LINT-001 a LINT-004).
 - Reusable workflows: el `sub` viene del caller y `job_workflow_ref` del workflow llamado. Pendiente.
-- `pull_request_target` bloqueado por defecto en repos públicos desde el 2 dic 2026. Pendiente.
+- `pull_request_target` bloqueado por defecto en repos públicos desde el 2 dic 2026. Implementado; ver `docs/rules.md` (LINT-001 a LINT-004).
 - Cambio de diseño respecto a la sección 2: si una entrada contiene un JWT, oidcwhy la rechaza con un error claro y no la escribe en ningún sitio; ya no decodifica el payload.
 
 ---

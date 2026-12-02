@@ -16,6 +16,11 @@ import (
 
 const exitFindings = 1
 
+// principalInferenceNote is printed when a Deny applies only through "*"
+// (POL-003). The verdict stays DENY.
+const principalInferenceNote = "AWS does not explicitly document that this Deny covers the caller of AssumeRoleWithWebIdentity; " +
+	"oidcwhy reads \"*\" as all principals, so the verdict stays DENY [POL-003]"
+
 const scopeNote = "scope: trust policy only. The OIDC provider's audience list, SCPs, RCPs\n" +
 	"and other policy types are not checked [EXP-002]"
 
@@ -212,8 +217,13 @@ func writeResult(w io.Writer, p iam.Policy, r iam.Result) {
 		if s.EffectReason != "" {
 			fmt.Fprintf(w, "    effect     UNKNOWN %s\n", s.EffectReason)
 		}
-		if s.Principal != iam.True {
+		// The inference matters only if the Deny can apply at all.
+		inferred := s.PrincipalInferred && s.Applies != iam.False
+		if s.Principal != iam.True || inferred {
 			fmt.Fprintf(w, "    principal  %s %s\n", triWord(s.Principal), s.PrincipalReason)
+		}
+		if inferred {
+			fmt.Fprintf(w, "      [INF]    %s\n", principalInferenceNote)
 		}
 		if s.Action != iam.True {
 			fmt.Fprintf(w, "    action     %s %s\n", triWord(s.Action), s.ActionReason)

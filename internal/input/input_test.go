@@ -197,3 +197,44 @@ func TestRejectAfterDecoding(t *testing.T) {
 		t.Fatalf("type error leaked or accepted: %v", err)
 	}
 }
+
+// IN-001 documents what the guard does not detect. This test pins that list,
+// so a change to the pattern has to update docs/rules.md and the README too.
+// The tokens are built here from synthetic bytes; none is committed.
+func TestJWTGuardKnownGaps(t *testing.T) {
+	enc := base64.RawURLEncoding
+	hdr := enc.EncodeToString([]byte(`{"alg":"none"}`))
+	sig := enc.EncodeToString([]byte("not-a-signature"))
+	jws := func(payload []byte) string { return hdr + "." + enc.EncodeToString(payload) + "." + sig }
+	missed := map[string]string{
+		// Compact JWS whose payload does not start with ey/ew. The PR 1
+		// pattern matched these; it also matched any payload of four or more
+		// characters.
+		"payload is text":             jws([]byte("synthetic payload")),
+		"payload is a JSON array":     jws([]byte(`[1,2,3]`)),
+		"payload is binary":           jws([]byte{0, 1, 2, 3, 250, 251}),
+		"payload starts with a space": jws([]byte(` {"sub":"x"}`)),
+		"payload starts with a BOM":   jws([]byte("\xef\xbb\xbf{\"sub\":\"x\"}")),
+		"payload is a nested JWT":     jws([]byte(fakeJWT())),
+		// Never detected, before or after: the claims set is `{}` ("e30").
+		"payload is an empty object": jws([]byte(`{}`)),
+		// Never detected: forms other than the compact serialization.
+		"JWS JSON serialization": `{"protected":"` + hdr + `","payload":"` + enc.EncodeToString([]byte(`{"sub":"x"}`)) + `","signature":"` + sig + `"}`,
+		"dots percent-encoded":   strings.ReplaceAll(fakeJWT(), ".", "%2E"),
+		"dots replaced by space": strings.ReplaceAll(fakeJWT(), ".", " "),
+		"whole token in base64":  base64.StdEncoding.EncodeToString([]byte(fakeJWT())),
+		"split across two lines": strings.Replace(fakeJWT(), ".", "\n.", 1),
+	}
+	for name, in := range missed {
+		if err := RejectJWTString(in); err != nil {
+			t.Errorf("%s: now rejected; update IN-001 in docs/rules.md and the README", name)
+		}
+	}
+	// Compact tokens in either alphabet stay rejected.
+	for _, in := range []string{fakeJWT(), base64.StdEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." +
+		base64.StdEncoding.EncodeToString([]byte(`{"sub":"x"}`)) + "." + sig} {
+		if RejectJWTString(in) == nil {
+			t.Error("compact token not rejected")
+		}
+	}
+}
