@@ -15,7 +15,7 @@ What exists today:
 - `oidcwhy sub` predicts the default `sub` claim for one job context. It covers both the legacy and the immutable format, as well as `%3A` encoding.
 - `oidcwhy claims` reads workflow files and predicts a documented subset of the OIDC claims for each job × trigger × environment × ref, including jobs in reusable workflows. Anything the docs do not back is reported as `UNKNOWN`.
 - `oidcwhy explain` checks those claims, or decoded claims you pass with `--claims`, against an IAM trust policy. For each job context it prints ALLOW, DENY, or UNKNOWN, and which condition does not match and why. It evaluates a documented subset of IAM; anything outside it is `UNKNOWN`, never ALLOW.
-- `oidcwhy lint` warns about trust-policy conditions on claims AWS does not list for GitHub (`workflow_ref`, `repo_property_*`, others) and about jobs with `id-token` that run on `pull_request_target`, which GitHub blocks by default in public repositories from 2 December 2026.
+- `oidcwhy lint` warns about trust-policy conditions on claims AWS does not list for GitHub (`workflow_ref`, `repo_property_*`, others) and about jobs that run on `pull_request_target` and have, or may have, `id-token: write`. According to GitHub's changelog of 2 November 2026, GitHub blocks that event by default in public repositories from 2 December 2026.
 - Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (JSON) that reject compact JWTs (see [limits](#limits-and-non-goals) for the forms they do not detect).
 - Tests built on synthetic fixtures and on the examples in GitHub's documentation.
 
