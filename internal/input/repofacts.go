@@ -2,6 +2,7 @@ package input
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -33,6 +34,11 @@ type RepoFacts struct {
 	SubClaimPrefix      string   `json:"sub_claim_prefix,omitempty" yaml:"sub_claim_prefix,omitempty"`
 }
 
+var (
+	ownerName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	repoName  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+)
+
 // LoadRepoFacts reads and validates a repo facts file (JSON or YAML).
 func LoadRepoFacts(path string) (RepoFacts, error) {
 	data, err := readGuarded(path)
@@ -61,10 +67,11 @@ func (f RepoFacts) Validate() error {
 	}
 	// `@` cannot appear in GitHub user or repository names (GitHub OIDC reference,
 	// "Immutable subject claims"); `/` and `:` would break the sub segment.
-	for _, v := range []string{f.Owner, f.Repo} {
-		if strings.ContainsAny(v, "@/: ") {
-			return fmt.Errorf("repo facts: owner and repo must be bare names (no '@', '/', ':' or spaces)")
-		}
+	if !ownerName.MatchString(f.Owner) {
+		return fmt.Errorf("repo facts: owner must contain only letters, digits, '-' or '_'")
+	}
+	if !repoName.MatchString(f.Repo) || f.Repo == "." || f.Repo == ".." {
+		return fmt.Errorf("repo facts: repo must contain only letters, digits, '.', '-' or '_'")
 	}
 	if f.OwnerID < 0 || f.RepoID < 0 {
 		return fmt.Errorf("repo facts: owner_id and repo_id must be positive")

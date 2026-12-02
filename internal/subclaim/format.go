@@ -24,6 +24,10 @@ const (
 	Unknown Format = "unknown"
 )
 
+// cutoffWindow is how many days on each side of Cutoff are treated as
+// undecidable: the docs name a date without a time zone or boundary rule.
+const cutoffWindow = 24 * time.Hour
+
 // Cutoff is the immutable-subject rollout date. Source: GitHub OIDC reference,
 // "Immutable subject claims": repositories created after July 15, 2026, and
 // renames and transfers after that date, use the immutable format.
@@ -40,10 +44,15 @@ type Decision struct {
 	Prefix string `json:"-"`
 }
 
+// Owner names: letters, digits, hyphens, and underscores (managed-user
+// suffixes). Repository names may also contain dots, but not be "." or "..";
+// recognizedPrefix enforces that.
 var (
-	immutablePrefix = regexp.MustCompile(`^repo:([^/@:]+)@([0-9]+)/([^/@:]+)@([0-9]+)$`)
-	legacyPrefix    = regexp.MustCompile(`^repo:([^/@:]+)/([^/@:]+)$`)
+	immutablePrefix = regexp.MustCompile(`^repo:([A-Za-z0-9_-]+)@([0-9]+)/([A-Za-z0-9._-]+)@([0-9]+)$`)
+	legacyPrefix    = regexp.MustCompile(`^repo:([A-Za-z0-9_-]+)/([A-Za-z0-9._-]+)$`)
 )
+
+func dotName(repo string) bool { return repo == "." || repo == ".." }
 
 // DecideFormat picks the `sub` format from repo facts, in this order:
 //
@@ -64,12 +73,12 @@ func DecideFormat(f input.RepoFacts) Decision {
 	if p := strings.TrimSuffix(strings.TrimSpace(f.SubClaimPrefix), ":"); p != "" {
 		d := Decision{Rule: "SUB-001", Prefix: p}
 		switch {
-		case immutablePrefix.MatchString(p):
+		case immutablePrefix.MatchString(p) && !dotName(immutablePrefix.FindStringSubmatch(p)[3]):
 			d.Format = Immutable
 			d.Reason = "sub_claim_prefix uses the immutable owner@id/repo@id form"
 			m := immutablePrefix.FindStringSubmatch(p)
 			notes = append(notes, prefixMismatch(f, m[1], m[3], m[2], m[4])...)
-		case legacyPrefix.MatchString(p):
+		case legacyPrefix.MatchString(p) && !dotName(legacyPrefix.FindStringSubmatch(p)[2]):
 			d.Format = Legacy
 			d.Reason = "sub_claim_prefix uses the legacy owner/repo form"
 			m := legacyPrefix.FindStringSubmatch(p)
@@ -118,22 +127,26 @@ func dateDecision(f input.RepoFacts) Decision {
 		if err != nil {
 			continue
 		}
-		if t.After(Cutoff) {
+		if t.After(Cutoff.Add(cutoffWindow)) {
 			return Decision{Format: Immutable, Rule: "SUB-002",
 				Reason: fmt.Sprintf("%s %s is after %s", e.name, t.Format("2006-01-02"), Cutoff.Format("2006-01-02"))}
 		}
-		if t.Equal(Cutoff) {
+		if !t.Before(Cutoff.Add(-cutoffWindow)) {
 			onCutoff = append(onCutoff, e.name)
 		}
 	}
 	if len(onCutoff) > 0 {
 		return Decision{Format: Unknown, Rule: "SUB-006",
-			Reason: fmt.Sprintf("%s falls on %s itself; the docs say \"after\" that date and do not define the boundary",
+			Reason: fmt.Sprintf("%s is within one day of %s; the docs say \"after\" that date without a time zone or boundary rule",
 				strings.Join(onCutoff, ", "), Cutoff.Format("2006-01-02"))}
 	}
 	if f.CreatedAt != "" {
+		optIn := "use_immutable_subject is false"
+		if f.UseImmutableSubject == nil {
+			optIn = "opt-in status unknown (use_immutable_subject not provided)"
+		}
 		d := Decision{Format: Legacy, Rule: "SUB-004",
-			Reason: fmt.Sprintf("created_at %s is before %s and there is no opt-in", f.CreatedAt, Cutoff.Format("2006-01-02"))}
+			Reason: fmt.Sprintf("created_at %s is before %s; %s", f.CreatedAt, Cutoff.Format("2006-01-02"), optIn)}
 		if f.RenamedAt == "" && f.TransferredAt == "" {
 			d.Notes = []string{"assumes no rename or transfer after " + Cutoff.Format("2006-01-02") +
 				"; pass renamed_at or transferred_at if one happened"}

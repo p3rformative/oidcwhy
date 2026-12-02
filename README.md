@@ -2,7 +2,7 @@
 
 **Which claim fails, and why.**
 
-Your GitHub Actions job stops with `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, and nothing says which claim the AWS trust policy rejected. oidcwhy reads the workflow and the trust policy together and tells you, job by job.
+Your GitHub Actions job stops with `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, and nothing says which claim the AWS trust policy rejected. Today oidcwhy predicts the `sub` claim for one job context. Reading the workflow and the trust policy together, job by job, is planned.
 
 ![status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange) ![license: MIT](https://img.shields.io/badge/license-MIT-blue)
 
@@ -15,6 +15,8 @@ What exists today:
 - `oidcwhy sub` predicts the default `sub` claim for one job context. It covers both the legacy and the immutable format, as well as `%3A` encoding.
 - Offline loaders for repo facts and decoded claims (JSON or YAML) that reject any JWT.
 - Tests built on synthetic fixtures and on the examples in GitHub's documentation.
+
+Attribution for quoted GitHub Docs wording and examples: see [docs/rules.md](docs/rules.md#attribution).
 
 `oidcwhy explain`, the IAM evaluator, lint rules, JSON and SARIF reports for `explain`, and the GitHub Action are planned. Everything below labeled *planned* does not run yet.
 
@@ -49,7 +51,7 @@ job deploy  (push, ref refs/heads/main)                              DENY
              + "repo:example-org@1001/new-service@3003:ref:refs/heads/main"
 ```
 
-## How it works
+## How it will work
 
 ```text
 workflow(s) + trust policy + repo facts
@@ -64,7 +66,7 @@ evaluator for a documented subset of IAM conditions      (UNKNOWN when unsupport
 report: text, JSON, or SARIF
 ```
 
-- **Offline by default.** No AWS or GitHub credentials are needed. Inputs are files: workflows, the trust policy, repo facts, and optionally decoded claims.
+- **Offline.** oidcwhy makes no network calls and does not need AWS or GitHub credentials. Today the only command-line inputs are a local repo-facts file (JSON or YAML) and flags. A library loader for decoded claims exists; workflow and trust-policy inputs are planned.
 - **Deterministic.** There is no LLM in the verdict. The same input always gives the same output.
 - **Sourced.** Every rule cites GitHub or AWS documentation in [docs/rules.md](docs/rules.md).
 
@@ -142,9 +144,9 @@ The API has no rename or transfer date. If the repository was renamed or transfe
 
 ## Limits and non-goals
 
-- **Not a replacement for IAM Access Analyzer** or a full IAM simulator. When an operator or key is unsupported, the result is `UNKNOWN`, never ALLOW.
+- **Not a replacement for IAM Access Analyzer** or a full IAM simulator. The IAM evaluator is not implemented yet. When it lands, an unsupported operator or key will be `UNKNOWN`, never ALLOW.
 - **No LLM** anywhere in the verdict.
-- **No signed JWTs.** Input is decoded claims in JSON or YAML, plus the workflow and the trust policy. If an input contains a JWT, oidcwhy rejects it with a clear error and does not print, log, or write it. A valid token can be replayed until it expires.
+- **No signed JWTs.** oidcwhy does not accept, verify, or decode compact JWTs. If a file or flag value looks like a JWT, it is rejected with a clear error and is not printed, logged, or written. A valid token can be replayed until it expires. Decoded claims in JSON or YAML can be loaded by the library; workflow and trust-policy inputs are planned.
 - **GitHub Actions → AWS only.** IRSA/EKS, other CI providers, and other clouds are out of scope for the MVP.
 - **Not in the MVP:** CloudTrail events, session tags, forks, and resource control policies.
 - **GitHub Enterprise Server:** immutable subjects and the `pull_request_target` default block do not apply to GHES, and oidcwhy does not model GHES.
@@ -168,3 +170,7 @@ The research behind this project is in [docs/research.md](docs/research.md): sou
 ## License
 
 [MIT](LICENSE).
+
+---
+
+oidcwhy is an independent project. It is not affiliated with, endorsed by, or sponsored by GitHub, Inc., Amazon Web Services, Inc., or the OpenID Foundation. GitHub, AWS, Amazon, and OpenID Connect are trademarks of their respective owners.

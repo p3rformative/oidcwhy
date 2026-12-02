@@ -128,3 +128,47 @@ func TestRepoFactsAcceptsNulls(t *testing.T) {
 		t.Fatalf("nulls not treated as absent: %+v", f)
 	}
 }
+
+// Auditor B1: wider token shapes.
+func TestRejectJWTShapes(t *testing.T) {
+	std := base64.StdEncoding
+	url := base64.RawURLEncoding
+	hdr := url.EncodeToString([]byte(`{"alg":"RS256"}`))
+	cases := map[string]string{
+		"padded standard base64": std.EncodeToString([]byte(`{"alg":"none"}`)) + "." + std.EncodeToString([]byte(`{"sub":"a/b+c"}`)) + "." + std.EncodeToString([]byte("sig?")),
+		"jwe empty key":          url.EncodeToString([]byte(`{"alg":"dir","enc":"A256GCM"}`)) + "..aXZpdml2aXY.Y2lwaGVydGV4dA.dGFndGFn",
+		"header with whitespace": url.EncodeToString([]byte("{\n  \"alg\": \"none\"\n}")) + "." + url.EncodeToString([]byte(`{"sub":"x"}`)) + ".",
+		"unsigned empty sig":     hdr + "." + url.EncodeToString([]byte(`{"sub":"x"}`)) + ".",
+	}
+	for name, tok := range cases {
+		if err := RejectJWTString("x " + tok + " y"); !errors.Is(err, ErrJWTRejected) {
+			t.Errorf("%s: not rejected", name)
+		}
+	}
+	for _, ok := range []string{"repo:example-org/r:ref:refs/heads/main", "eyJ", "example.com.", "v1.2.3"} {
+		if err := RejectJWTString(ok); err != nil {
+			t.Errorf("%q rejected", ok)
+		}
+	}
+}
+
+func TestRejectAfterDecoding(t *testing.T) {
+	tok := fakeJWT()
+	escaped := `\u0065` + tok[1:]
+	bin := base64.StdEncoding.EncodeToString([]byte(tok))
+	for name, in := range map[string]string{
+		"claims json escape": `{"sub":"x","note":"` + escaped + `"}`,
+		"claims yaml binary": "sub: x\nnote: !!binary " + bin + "\n",
+		"claims yaml \\x":    "sub: x\nnote: \"\\x65" + tok[1:] + "\"\n",
+		"claims key escape":  `{"sub":"x","` + escaped + `":1}`,
+	} {
+		_, err := ParseClaims([]byte(in))
+		if !errors.Is(err, ErrJWTRejected) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	_, err := ParseRepoFacts([]byte(`{"owner":"example-org","repo":"r","owner_id":"` + escaped + `"}`))
+	if err == nil || strings.Contains(err.Error(), tok[10:30]) {
+		t.Fatalf("type error leaked or accepted: %v", err)
+	}
+}

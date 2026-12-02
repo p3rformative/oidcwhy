@@ -132,15 +132,16 @@ func TestPrefixMismatchAndUnrecognized(t *testing.T) {
 }
 
 func TestRenameBeforeCutoffStaysLegacy(t *testing.T) {
-	f := input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2022-01-01", RenamedAt: "2026-07-14", UseImmutableSubject: boolp(false)}
+	f := input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2022-01-01", RenamedAt: "2026-07-13", UseImmutableSubject: boolp(false)}
 	if d := DecideFormat(f); d.Format != Legacy {
 		t.Fatalf("got %s", d.Format)
 	}
 }
 
 func TestRFC3339UsesUTCDate(t *testing.T) {
-	// 2026-07-15T23:30-06:00 is 2026-07-16 in UTC, which is after the cutoff.
-	f := input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2026-07-15T23:30:00-06:00"}
+	// 2026-07-16T23:30-06:00 is 2026-07-17 in UTC, outside the ±1 day window.
+	// Read as a local date (2026-07-16) it would be inside the window.
+	f := input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2026-07-16T23:30:00-06:00"}
 	if d := DecideFormat(f); d.Format != Immutable {
 		t.Fatalf("got %s (%s)", d.Format, d.Reason)
 	}
@@ -177,6 +178,53 @@ func TestInputErrors(t *testing.T) {
 	}
 	if _, err := Predict(input.RepoFacts{Owner: "a@b", Repo: "r"}, Context{Event: "pull_request"}); err == nil {
 		t.Error("owner with @: want error")
+	}
+}
+
+func TestCutoffWindowAndOtherDates(t *testing.T) {
+	cases := []struct {
+		name   string
+		facts  input.RepoFacts
+		format Format
+		rule   string
+	}{
+		{"transferred after cutoff", input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2021-01-01", TransferredAt: "2026-09-10"}, Immutable, "SUB-002"},
+		{"created 2026-07-16 is inside the window", input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2026-07-16"}, Unknown, "SUB-006"},
+		{"created 2026-07-14 is inside the window", input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2026-07-14"}, Unknown, "SUB-006"},
+		{"created 2026-07-17 is after the window", input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2026-07-17"}, Immutable, "SUB-002"},
+		{"created 2026-07-13 is before the window", input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2026-07-13"}, Legacy, "SUB-004"},
+		{"opt-in on the cutoff day", input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2026-07-15", UseImmutableSubject: boolp(true)}, Immutable, "SUB-003"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := DecideFormat(tc.facts)
+			if d.Format != tc.format || d.Rule != tc.rule {
+				t.Fatalf("got %s %s (%s), want %s %s", d.Format, d.Rule, d.Reason, tc.format, tc.rule)
+			}
+		})
+	}
+}
+
+func TestLegacyReasonSaysOptInUnknown(t *testing.T) {
+	d := DecideFormat(input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2024-01-01"})
+	if d.Format != Legacy || !strings.Contains(d.Reason, "opt-in status unknown") || strings.Contains(d.Reason, "no opt-in") {
+		t.Fatalf("reason = %q", d.Reason)
+	}
+	d = DecideFormat(input.RepoFacts{Owner: "example-org", Repo: "r", CreatedAt: "2024-01-01", UseImmutableSubject: boolp(false)})
+	if !strings.Contains(d.Reason, "use_immutable_subject is false") {
+		t.Fatalf("reason = %q", d.Reason)
+	}
+}
+
+func TestPrefixRejectsDots(t *testing.T) {
+	for _, p := range []string{"repo:example.org/r", "repo:example-org/..", "repo:example-org@1/.@2", "repo:ex.org@1/r@2"} {
+		if d := DecideFormat(input.RepoFacts{Owner: "example-org", Repo: "r", SubClaimPrefix: p}); d.Format != Unknown {
+			t.Errorf("%s: got %s", p, d.Format)
+		}
+	}
+	// Repository names may contain dots.
+	if d := DecideFormat(input.RepoFacts{Owner: "example-org", Repo: "site.io", SubClaimPrefix: "repo:example-org/site.io"}); d.Format != Legacy {
+		t.Errorf("dotted repo: got %s", d.Format)
 	}
 }
 

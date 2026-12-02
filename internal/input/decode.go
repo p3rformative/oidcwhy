@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -22,21 +22,34 @@ const maxInputBytes = 1 << 20
 func readGuarded(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, openError(err)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxInputBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, errors.New("cannot read input file")
 	}
 	n := len(data)
 	if n > maxInputBytes {
-		return nil, fmt.Errorf("%s: file is larger than %d bytes", filepath.Base(path), maxInputBytes)
+		return nil, fmt.Errorf("input file is larger than %d bytes", maxInputBytes)
 	}
 	if err := RejectJWT(data); err != nil {
 		return nil, err
 	}
 	return data, nil
+}
+
+// openError describes an open failure without the path, which could carry a
+// token if the user passed one where a file name was expected.
+func openError(err error) error {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return errors.New("input file does not exist")
+	case errors.Is(err, fs.ErrPermission):
+		return errors.New("input file is not readable (permission denied)")
+	default:
+		return errors.New("cannot open input file")
+	}
 }
 
 // decodeStrict decodes JSON (if the first non-space byte is `{`) or YAML into
@@ -53,14 +66,14 @@ func decodeStrict(data []byte, out any) error {
 		if err := dec.Decode(out); err != nil {
 			return fmt.Errorf("invalid JSON: %s", sanitize(err))
 		}
-		return nil
+		return rejectDecoded(out)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(trimmed))
 	dec.KnownFields(true)
 	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("invalid YAML: %s", sanitize(err))
 	}
-	return nil
+	return rejectDecoded(out)
 }
 
 // decodeLoose decodes JSON or YAML into a generic map.
@@ -74,6 +87,9 @@ func decodeLoose(data []byte) (map[string]any, error) {
 		if err := json.Unmarshal(trimmed, &out); err != nil {
 			return nil, fmt.Errorf("invalid JSON: %s", sanitize(err))
 		}
+		if err := rejectDecoded(out); err != nil {
+			return nil, err
+		}
 		return out, nil
 	}
 	if err := yaml.Unmarshal(trimmed, &out); err != nil {
@@ -82,12 +98,20 @@ func decodeLoose(data []byte) (map[string]any, error) {
 	if out == nil {
 		return nil, errors.New("input must be a JSON or YAML object")
 	}
+	if err := rejectDecoded(out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
 // sanitize keeps only the first line of a parser error and caps its length.
+// Parser errors can quote decoded values, so a message that contains anything
+// token-like is withheld entirely.
 func sanitize(err error) string {
 	s := err.Error()
+	if RejectJWTString(s) != nil {
+		return "a value is invalid (details withheld because they look like a token)"
+	}
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}

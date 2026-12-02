@@ -99,3 +99,90 @@ func TestVersion(t *testing.T) {
 		t.Fatalf("exit %d out %q", code, out)
 	}
 }
+
+// token builds a synthetic unsigned JWT at test time.
+func token() string {
+	enc := base64.RawURLEncoding
+	return enc.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." +
+		enc.EncodeToString([]byte(`{"sub":"repo:example-org/example-repo:ref:refs/heads/main"}`)) + "." +
+		enc.EncodeToString([]byte("synthetic-signature"))
+}
+
+func assertNoToken(t *testing.T, tok, out, errs string) {
+	t.Helper()
+	for _, part := range strings.Split(tok, ".") {
+		if len(part) >= 8 && (strings.Contains(out, part) || strings.Contains(errs, part)) {
+			t.Fatalf("output contains part of the token\nstdout=%q\nstderr=%q", out, errs)
+		}
+	}
+}
+
+// Auditor F1: the three paths that used to echo a token on stderr.
+func TestTokenNeverEchoedFromArgs(t *testing.T) {
+	tok := token()
+	facts := fixture("legacy-2024.yaml")
+	cases := map[string][]string{
+		"unknown command":        {tok},
+		"repo-facts path":        {"sub", "--repo-facts", tok, "--event", "push", "--ref", "refs/heads/main"},
+		"repo-facts path in dir": {"sub", "--repo-facts", filepath.Join(t.TempDir(), tok, "facts.yaml"), "--event", "push", "--ref", "refs/heads/main"},
+		"unknown flag":           {"sub", "--" + tok},
+		"unknown flag value":     {"sub", "--" + tok + "=x", "--repo-facts", facts},
+		"ref value":              {"sub", "--repo-facts", facts, "--event", "push", "--ref", tok},
+		"environment value":      {"sub", "--repo-facts", facts, "--event", "push", "--ref", "refs/heads/main", "--environment", tok},
+		"positional":             {"sub", "--repo-facts", facts, "--event", "push", "--ref", "refs/heads/main", tok},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			code, out, errs := run(args...)
+			if code != 2 {
+				t.Fatalf("exit %d, want 2", code)
+			}
+			assertNoToken(t, tok, out, errs)
+		})
+	}
+}
+
+func TestErrorsDoNotEchoPathsOrUnknownNames(t *testing.T) {
+	code, _, errs := run("sub", "--repo-facts", "secret-looking-name.yaml", "--event", "push", "--ref", "refs/heads/main")
+	if code != 2 || strings.Contains(errs, "secret-looking-name") || !strings.Contains(errs, "does not exist") {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	code, _, errs = run("frobnicate")
+	if code != 2 || strings.Contains(errs, "frobnicate") {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	code, _, errs = run("sub", "--frobnicate")
+	if code != 2 || strings.Contains(errs, "frobnicate") {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	if code, out, _ := run("sub", "-h"); code != 0 || !strings.Contains(out, "Usage:") {
+		t.Fatalf("sub -h: exit %d", code)
+	}
+}
+
+// Auditor B1/B5: escaped tokens in a facts file are caught after decoding
+// and never reach stdout (owner is printed) or stderr.
+func TestEscapedTokenInFactsFile(t *testing.T) {
+	tok := token()
+	escaped := `\u0065` + tok[1:]
+	bin := base64.StdEncoding.EncodeToString([]byte(tok))
+	files := map[string]string{
+		"json unicode escape": `{"owner":"` + escaped + `","repo":"r"}`,
+		"yaml \\x escape":     "owner: \"\\x65" + tok[1:] + "\"\nrepo: r\n",
+		"yaml binary":         "owner: !!binary " + bin + "\nrepo: r\n",
+		"type error quoting":  `{"owner":"example-org","repo":"r","owner_id":"` + escaped + `"}`,
+	}
+	for name, body := range files {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "facts.txt")
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, errs := run("sub", "--repo-facts", p, "--event", "push", "--ref", "refs/heads/main")
+			if code != 2 {
+				t.Fatalf("exit %d, want 2 (stderr %q)", code, errs)
+			}
+			assertNoToken(t, tok, out, errs)
+		})
+	}
+}
