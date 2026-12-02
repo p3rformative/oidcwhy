@@ -25,10 +25,12 @@ const usage = `oidcwhy: which claim fails, and why.
 
 Usage:
   oidcwhy sub --repo-facts FILE --event EVENT [--ref REF] [--environment NAME] [--format text|json]
+  oidcwhy claims --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF] [--format text|json]
   oidcwhy version
 
 Commands:
   sub       Predict the default OIDC "sub" claim for one job context.
+  claims    Predict the OIDC claims of every job x trigger x environment x ref in workflows.
   version   Print the version.
 
 Planned, not in this build: "oidcwhy explain" and "oidcwhy explain --claims".
@@ -51,6 +53,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "sub":
 		return runSub(args[1:], stdout, stderr)
+	case "claims":
+		return runClaims(args[1:], stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "oidcwhy", Version)
 		return exitOK

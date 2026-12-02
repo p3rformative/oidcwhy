@@ -1,0 +1,20 @@
+# Synthetic: tag patterns, a schedule, an environment expression, and job-level permissions.
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "0 6 * * 1"
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    environment: ${{ github.ref_name == 'main' && 'prod' || 'staging' }}
+    steps:
+      - run: echo publish
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: echo lint

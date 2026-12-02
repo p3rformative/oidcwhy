@@ -99,6 +99,9 @@ func TestRepoFactsValidation(t *testing.T) {
 		"bad date":      "owner: example-org\nrepo: r\ncreated_at: last tuesday\n",
 		"slash in repo": "owner: example-org\nrepo: a/b\n",
 		"negative id":   `{"owner":"example-org","repo":"r","repo_id":-1}`,
+		"ref as branch": "owner: example-org\nrepo: r\ndefault_branch: refs/heads/main\n",
+		"dotted owner":  "owner: example.org\nrepo: r\n",
+		"dot repo":      "owner: example-org\nrepo: ..\n",
 	} {
 		if _, err := ParseRepoFacts([]byte(in)); err == nil {
 			t.Errorf("%s: want error", name)

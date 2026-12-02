@@ -1,0 +1,10 @@
+# Synthetic reusable workflow in the same repository as the caller.
+on:
+  workflow_call:
+permissions:
+  id-token: none
+jobs:
+  noop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo noop

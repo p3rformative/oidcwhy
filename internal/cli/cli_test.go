@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fixture(name string) string {
@@ -184,5 +186,140 @@ func TestEscapedTokenInFactsFile(t *testing.T) {
 			}
 			assertNoToken(t, tok, out, errs)
 		})
+	}
+}
+
+func TestClaimsCommand(t *testing.T) {
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "call-shared.yml")
+	lib := filepath.Join("..", "..", "testdata", "workflows", "library", ".github", "workflows", "aws-deploy.yml")
+	called := "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2=" + lib
+	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--called", called)
+	if code != 0 {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	for _, s := range []string{
+		"job deploy -> deploy  event push",
+		"sub                  repo:example-org@1001/new-service@3003:environment:production [SUB-002 SFX-001]",
+		"job_workflow_ref     one of example-platform/shared-workflows/.github/workflows/aws-deploy.yml@refs/tags/v2 | ",
+	} {
+		if !strings.Contains(out, s) {
+			t.Errorf("missing %q in:\n%s", s, out)
+		}
+	}
+	code, out, _ = run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--format", "json")
+	var v struct {
+		Contexts []map[string]any `json:"contexts"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &v) != nil || len(v.Contexts) == 0 {
+		t.Fatalf("json: exit %d", code)
+	}
+}
+
+func TestClaimsInputErrors(t *testing.T) {
+	facts := fixture("new-service-full.yaml")
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	for _, args := range [][]string{
+		{"claims", "--repo-facts", facts},
+		{"claims", "--workflow", wf},
+		{"claims", "--workflow", wf, "--repo-facts", facts, "--format", "sarif"},
+		{"claims", "--workflow", "missing-secret-name.yml", "--repo-facts", facts},
+		{"claims", "--workflow", wf, "--repo-facts", facts, "--called", "noequals"},
+		{"claims", "--workflow", wf, "--repo-facts", facts, "--ref", "main"},
+		{"claims", "--workflow", wf, "--repo-facts", facts, "--bogus-flag"},
+	} {
+		code, out, errs := run(args...)
+		if code != 2 {
+			t.Errorf("%v: exit %d", args, code)
+		}
+		if strings.Contains(out+errs, "missing-secret-name") || strings.Contains(out+errs, "bogus-flag") {
+			t.Errorf("%v: echoed input: %q", args, errs)
+		}
+	}
+	tok := token()
+	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", facts, "--called", "x="+tok)
+	if code != 2 {
+		t.Fatalf("exit %d", code)
+	}
+	assertNoToken(t, tok, out, errs)
+}
+
+// The README labels these blocks as real output; keep them true.
+func TestReadmeRealOutputMatches(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfDir := filepath.Join("..", "..", "testdata", "workflows")
+	_, claimsOut, _ := run("claims",
+		"--workflow", filepath.Join(wfDir, "caller", ".github", "workflows", "call-shared.yml"),
+		"--called", "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2="+filepath.Join(wfDir, "library", ".github", "workflows", "aws-deploy.yml"),
+		"--repo-facts", fixture("new-service-full.yaml"))
+	_, subOut, _ := run("sub", "--repo-facts", fixture("new-repo-after-cutoff.yaml"), "--event", "push", "--ref", "refs/heads/main")
+	for _, out := range []string{claimsOut, subOut} {
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			line = strings.TrimPrefix(line, "../../")
+			if line == "" || strings.HasPrefix(line, "  note:") {
+				continue
+			}
+			if strings.HasPrefix(line, "testdata/") && !strings.Contains(line, "job deploy -> deploy") {
+				break // README shows only the first context
+			}
+			if !strings.Contains(string(readme), line) {
+				t.Errorf("README is missing real output line %q", line)
+			}
+		}
+	}
+}
+
+func writeTemp(t *testing.T, name, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// Auditor F1 at the CLI: exit 2, nothing on stdout, no echo, bounded time.
+func TestClaimsContextCap(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("on:\n  push:\n    branches: [")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&b, "secretbranch%d,", i)
+	}
+	b.WriteString("main]\njobs:\n")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&b, "  j%d: {runs-on: x}\n", i)
+	}
+	wf := writeTemp(t, "big.yml", b.String())
+	start := time.Now()
+	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"))
+	if code != 2 || out != "" || !strings.Contains(errs, "more than 10000") || strings.Contains(errs, "secretbranch") {
+		t.Fatalf("exit %d stdout %d bytes stderr %q", code, len(out), errs)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("took %v", time.Since(start))
+	}
+}
+
+// B4: the token check on the --called file itself, not only on the arguments.
+func TestCalledFileWithEscapedTokenIsRejected(t *testing.T) {
+	tok := token()
+	called := writeTemp(t, "called.yml", "name: \"\\x65"+tok[1:]+"\"\non: workflow_call\njobs: {a: {runs-on: x}}\n")
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "call-shared.yml")
+	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"),
+		"--called", "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2="+called)
+	if code != 2 || !strings.Contains(errs, "does not accept tokens") {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	assertNoToken(t, tok, out, errs)
+}
+
+// B5: YAML errors are generic.
+func TestWorkflowYAMLErrorIsGeneric(t *testing.T) {
+	wf := writeTemp(t, "bad.yml", "on: [push\nname: very-specific-content\n")
+	code, _, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"))
+	if code != 2 || strings.Contains(errs, "very-specific-content") || !strings.Contains(errs, "invalid workflow YAML") {
+		t.Fatalf("exit %d stderr %q", code, errs)
 	}
 }

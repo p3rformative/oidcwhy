@@ -1,0 +1,17 @@
+# Synthetic caller in example-org/new-service that calls a reusable workflow in another repository.
+name: Call shared deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    uses: example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2
+    permissions:
+      id-token: write
+      contents: read
+  deploy-pinned:
+    uses: example-platform/shared-workflows/.github/workflows/aws-deploy.yml@0123456789abcdef0123456789abcdef01234567
+  deploy-local:
+    uses: ./.github/workflows/local-reusable.yml
+    permissions:
+      id-token: write
