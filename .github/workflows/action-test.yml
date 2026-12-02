@@ -1,0 +1,87 @@
+name: action-test
+
+# Runs the composite action in action.yml against the synthetic fixtures.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: SARIF for a workflow whose policy denies it
+        id: deny
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: deny.sarif
+          fail-on-findings: "false"
+
+      - name: The report is the golden SARIF and the exit code is 1
+        env:
+          EXIT_CODE: ${{ steps.deny.outputs.exit-code }}
+          REPORT: ${{ steps.deny.outputs.report }}
+        run: |
+          test "$EXIT_CODE" = 1
+          test "$REPORT" = deny.sarif
+          diff -u testdata/golden/explain-readme-workflow.sarif deny.sarif
+
+      - name: ALLOW from decoded claims and a Terraform state, text to the log
+        id: allow
+        uses: ./
+        with:
+          policy: testdata/policies/immutable-any-ref.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          claims: testdata/claims/decoded.json
+          format: text
+          output: ""
+
+      - name: Findings fail the step by default
+        id: fails
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/terraform/state.json
+          claims: testdata/claims/pull-request.json
+          format: json
+          output: findings.json
+
+      - name: Input errors fail the step
+        id: inputerror
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/does-not-exist.json
+          claims: testdata/claims/decoded.json
+
+      - name: Check exit codes and outcomes
+        env:
+          ALLOW_CODE: ${{ steps.allow.outputs.exit-code }}
+          FAILS_CODE: ${{ steps.fails.outputs.exit-code }}
+          FAILS_OUTCOME: ${{ steps.fails.outcome }}
+          ERROR_CODE: ${{ steps.inputerror.outputs.exit-code }}
+          ERROR_OUTCOME: ${{ steps.inputerror.outcome }}
+        run: |
+          test "$ALLOW_CODE" = 0
+          test "$FAILS_CODE" = 1
+          test "$FAILS_OUTCOME" = failure
+          test "$ERROR_CODE" = 2
+          test "$ERROR_OUTCOME" = failure
+          grep -q '"verdict": "DENY"' findings.json

@@ -1,0 +1,147 @@
+name: oidcwhy
+description: >-
+  Offline check of GitHub Actions OIDC claims against an AWS IAM trust policy:
+  which claim fails, and why. Builds oidcwhy from this action's source and runs
+  "oidcwhy explain". Needs no AWS or GitHub credentials and no extra permissions.
+author: p3rformative
+
+inputs:
+  policy:
+    description: >-
+      Trust policy file: the policy document, the output of "aws iam get-role",
+      or the output of "terraform show -json".
+    required: true
+  workflows:
+    description: >-
+      Workflow files to check, one path per line. Use either workflows (with
+      repo-facts) or claims.
+    required: false
+    default: ""
+  repo-facts:
+    description: Repo facts file (JSON or YAML). Required with workflows.
+    required: false
+    default: ""
+  claims:
+    description: Decoded claims file (JSON or YAML), never a token. Use instead of workflows.
+    required: false
+    default: ""
+  called:
+    description: Reusable workflows as USES=FILE, one per line.
+    required: false
+    default: ""
+  ref:
+    description: Full git ref to use wherever the workflow does not decide it.
+    required: false
+    default: ""
+  role-arn:
+    description: ARN of the role the trust policy belongs to.
+    required: false
+    default: ""
+  tf-address:
+    description: Address of the aws_iam_role in terraform show -json output.
+    required: false
+    default: ""
+  format:
+    description: Report format, text, json or sarif.
+    required: false
+    default: sarif
+  output:
+    description: >-
+      File to write the report to, relative to the workspace. Empty prints the
+      report to the log instead.
+    required: false
+    default: oidcwhy.sarif
+  fail-on-findings:
+    description: >-
+      "true" fails the step when any context is DENY or UNKNOWN (exit 1).
+      An input error (exit 2) always fails the step.
+    required: false
+    default: "true"
+  go-version:
+    description: Go version used to build oidcwhy.
+    required: false
+    default: "1.27.x"
+
+outputs:
+  exit-code:
+    description: "Exit code of oidcwhy explain: 0 all ALLOW, 1 any DENY or UNKNOWN, 2 input error."
+    value: ${{ steps.run.outputs.exit-code }}
+  report:
+    description: Path of the report file, when output is set and there was no input error.
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    - name: Build oidcwhy
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        GOFLAGS: -mod=readonly
+      run: go build -trimpath -o "$RUNNER_TEMP/oidcwhy-bin/oidcwhy" ./cmd/oidcwhy
+
+    - name: Run oidcwhy explain
+      id: run
+      shell: bash
+      env:
+        OIDCWHY_POLICY: ${{ inputs.policy }}
+        OIDCWHY_WORKFLOWS: ${{ inputs.workflows }}
+        OIDCWHY_REPO_FACTS: ${{ inputs.repo-facts }}
+        OIDCWHY_CLAIMS: ${{ inputs.claims }}
+        OIDCWHY_CALLED: ${{ inputs.called }}
+        OIDCWHY_REF: ${{ inputs.ref }}
+        OIDCWHY_ROLE_ARN: ${{ inputs.role-arn }}
+        OIDCWHY_TF_ADDRESS: ${{ inputs.tf-address }}
+        OIDCWHY_FORMAT: ${{ inputs.format }}
+        OIDCWHY_OUTPUT: ${{ inputs.output }}
+        OIDCWHY_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+      run: |
+        # Inputs arrive as environment variables and are passed as separate
+        # arguments, never interpolated into this script.
+        set -uo pipefail
+        args=(explain --policy "$OIDCWHY_POLICY" --format "$OIDCWHY_FORMAT")
+        while IFS= read -r line; do
+          [ -n "$line" ] && args+=(--workflow "$line")
+        done <<< "$OIDCWHY_WORKFLOWS"
+        while IFS= read -r line; do
+          [ -n "$line" ] && args+=(--called "$line")
+        done <<< "$OIDCWHY_CALLED"
+        [ -n "$OIDCWHY_REPO_FACTS" ] && args+=(--repo-facts "$OIDCWHY_REPO_FACTS")
+        [ -n "$OIDCWHY_CLAIMS" ] && args+=(--claims "$OIDCWHY_CLAIMS")
+        [ -n "$OIDCWHY_REF" ] && args+=(--ref "$OIDCWHY_REF")
+        [ -n "$OIDCWHY_ROLE_ARN" ] && args+=(--role-arn "$OIDCWHY_ROLE_ARN")
+        [ -n "$OIDCWHY_TF_ADDRESS" ] && args+=(--tf-address "$OIDCWHY_TF_ADDRESS")
+        case "$OIDCWHY_FAIL_ON_FINDINGS" in
+          true|false) ;;
+          *) echo "::error::fail-on-findings must be true or false"; exit 2 ;;
+        esac
+        bin="$RUNNER_TEMP/oidcwhy-bin/oidcwhy"
+        if [ -n "$OIDCWHY_OUTPUT" ]; then
+          "$bin" "${args[@]}" > "$OIDCWHY_OUTPUT"
+          code=$?
+          if [ "$code" -le 1 ]; then
+            echo "report=$OIDCWHY_OUTPUT" >> "$GITHUB_OUTPUT"
+          fi
+        else
+          "$bin" "${args[@]}"
+          code=$?
+        fi
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        case "$code" in
+          0) echo "oidcwhy: every checked context is ALLOW" ;;
+          1) echo "::warning::oidcwhy: at least one context is DENY or UNKNOWN"
+             [ "$OIDCWHY_FAIL_ON_FINDINGS" = true ] && exit 1 ;;
+          *) echo "::error::oidcwhy: input error (exit $code); see the message above"
+             exit "$code" ;;
+        esac
+        exit 0
+
+branding:
+  icon: shield
+  color: blue
