@@ -42,12 +42,17 @@ type Trigger struct {
 	Tags     []string // from tags:, as written
 	// Ignore is true if branches-ignore or tags-ignore is present.
 	Ignore bool
+	// FilterInvalid is true if branches or tags has a value that is not a
+	// string or list of strings (rule WF-001).
+	FilterInvalid bool
 }
 
 // Step is a job step that uses an action.
 type Step struct {
 	Uses string
 	With map[string]string
+	// WithNonString lists `with:` keys whose value is not a string (WF-001).
+	WithNonString map[string]bool
 }
 
 // Job is one entry under `jobs`.
@@ -55,12 +60,16 @@ type Job struct {
 	ID string
 	// Uses is the reusable workflow reference, if the job calls one.
 	Uses string
+	// UsesInvalid is true when `uses` is present but not a string (WF-001).
+	UsesInvalid bool
 	// Environment is the literal environment name; empty if none.
 	Environment string
-	// EnvironmentExpr is true when the name contains ${{ }} and cannot be known offline.
-	EnvironmentExpr bool
-	Permissions     Permissions
-	Steps           []Step
+	// EnvironmentUnknown is true when the name cannot be known offline: it
+	// uses ${{ }} or is not a string (WF-001). EnvironmentNote says why.
+	EnvironmentUnknown bool
+	EnvironmentNote    string
+	Permissions        Permissions
+	Steps              []Step
 }
 
 // Workflow is a parsed workflow file.
@@ -69,7 +78,9 @@ type Workflow struct {
 	RelPath string // ".github/workflows/<file>" when the path contains it; else ""
 	Name    string
 	HasName bool
-	On      []Trigger
+	// NameInvalid is true when `name` is present but not a string (WF-001).
+	NameInvalid bool
+	On          []Trigger
 	// Permissions is the workflow-level key.
 	Permissions Permissions
 	Jobs        []Job
@@ -92,7 +103,8 @@ func Parse(data []byte, path string) (Workflow, error) {
 	}
 	var root map[string]any
 	if err := yaml.Unmarshal(bytes.TrimSpace(data), &root); err != nil {
-		return Workflow{}, fmt.Errorf("invalid workflow YAML: %s", firstLine(err))
+		// Parser messages can quote the input; keep the error generic (B5).
+		return Workflow{}, errors.New("invalid workflow YAML")
 	}
 	if root == nil {
 		return Workflow{}, errors.New("empty workflow")
@@ -104,8 +116,12 @@ func Parse(data []byte, path string) (Workflow, error) {
 		return Workflow{}, err
 	}
 	w := Workflow{Path: path, RelPath: relPath(path)}
-	if n, ok := root["name"].(string); ok && n != "" {
-		w.Name, w.HasName = n, true
+	if raw, ok := root["name"]; ok && raw != nil {
+		if n, ok := raw.(string); ok && n != "" {
+			w.Name, w.HasName = n, true
+		} else if !ok {
+			w.NameInvalid = true
+		}
 	}
 	on, ok := root["on"]
 	if !ok {
@@ -171,8 +187,10 @@ func parseOn(v any) ([]Trigger, error) {
 		for _, e := range events {
 			t := Trigger{Event: e}
 			if cfg, ok := on[e].(map[string]any); ok {
-				t.Branches = stringList(cfg["branches"])
-				t.Tags = stringList(cfg["tags"])
+				var okB, okT bool
+				t.Branches, okB = stringList(cfg["branches"])
+				t.Tags, okT = stringList(cfg["tags"])
+				t.FilterInvalid = !okB || !okT
 				_, bi := cfg["branches-ignore"]
 				_, ti := cfg["tags-ignore"]
 				t.Ignore = bi || ti
@@ -185,20 +203,26 @@ func parseOn(v any) ([]Trigger, error) {
 	}
 }
 
-func stringList(v any) []string {
+// stringList reads a string or a list of strings. ok is false if any value is
+// not a string, so the caller can report UNKNOWN instead of silently dropping
+// it (WF-001). A missing key is ok with no values.
+func stringList(v any) (out []string, ok bool) {
 	switch x := v.(type) {
+	case nil:
+		return nil, true
 	case string:
-		return []string{x}
+		return []string{x}, true
 	case []any:
-		var out []string
 		for _, e := range x {
-			if s, ok := e.(string); ok {
-				out = append(out, s)
+			s, isStr := e.(string)
+			if !isStr {
+				return nil, false
 			}
+			out = append(out, s)
 		}
-		return out
+		return out, true
 	}
-	return nil
+	return nil, false
 }
 
 // parsePermissions implements PERM-002.
@@ -246,21 +270,34 @@ func parsePermissions(v any) Permissions {
 
 func parseJob(id string, m map[string]any) Job {
 	j := Job{ID: id}
-	if u, ok := m["uses"].(string); ok {
-		j.Uses = strings.TrimSpace(u)
+	if raw, ok := m["uses"]; ok && raw != nil {
+		if u, ok := raw.(string); ok {
+			j.Uses = strings.TrimSpace(u)
+		} else {
+			j.UsesInvalid = true
+		}
 	}
+	unknownEnv := func(note string) { j.Environment, j.EnvironmentUnknown, j.EnvironmentNote = "", true, note }
 	switch env := m["environment"].(type) {
+	case nil:
 	case string:
 		j.Environment = env
 	case map[string]any:
-		if n, ok := env["name"].(string); ok {
+		switch n := env["name"].(type) {
+		case string:
 			j.Environment = n
-		} else if _, ok := env["name"]; ok {
-			j.EnvironmentExpr = true
+		case nil:
+			if _, has := env["name"]; has {
+				unknownEnv("environment name is empty")
+			}
+		default:
+			unknownEnv("environment name is not a string")
 		}
+	default:
+		unknownEnv("environment is not a string")
 	}
 	if strings.Contains(j.Environment, "${{") {
-		j.EnvironmentExpr = true
+		unknownEnv("environment name uses an expression")
 	}
 	if p, ok := m["permissions"]; ok {
 		j.Permissions = parsePermissions(p)
@@ -275,28 +312,18 @@ func parseJob(id string, m map[string]any) Job {
 			if !ok {
 				continue
 			}
-			st := Step{Uses: u, With: map[string]string{}}
+			st := Step{Uses: u, With: map[string]string{}, WithNonString: map[string]bool{}}
 			if with, ok := sm["with"].(map[string]any); ok {
 				for k, v := range with {
-					st.With[k] = fmt.Sprint(v)
+					if sv, ok := v.(string); ok {
+						st.With[k] = sv
+					} else {
+						st.WithNonString[k] = true
+					}
 				}
 			}
 			j.Steps = append(j.Steps, st)
 		}
 	}
 	return j
-}
-
-func firstLine(err error) string {
-	s := err.Error()
-	if input.RejectJWTString(s) != nil {
-		return "details withheld because they look like a token"
-	}
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	if len(s) > 160 {
-		s = s[:160] + "..."
-	}
-	return s
 }

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fixture(name string) string {
@@ -266,5 +268,58 @@ func TestReadmeRealOutputMatches(t *testing.T) {
 				t.Errorf("README is missing real output line %q", line)
 			}
 		}
+	}
+}
+
+func writeTemp(t *testing.T, name, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// Auditor F1 at the CLI: exit 2, nothing on stdout, no echo, bounded time.
+func TestClaimsContextCap(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("on:\n  push:\n    branches: [")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&b, "secretbranch%d,", i)
+	}
+	b.WriteString("main]\njobs:\n")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&b, "  j%d: {runs-on: x}\n", i)
+	}
+	wf := writeTemp(t, "big.yml", b.String())
+	start := time.Now()
+	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"))
+	if code != 2 || out != "" || !strings.Contains(errs, "more than 10000") || strings.Contains(errs, "secretbranch") {
+		t.Fatalf("exit %d stdout %d bytes stderr %q", code, len(out), errs)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("took %v", time.Since(start))
+	}
+}
+
+// B4: the token check on the --called file itself, not only on the arguments.
+func TestCalledFileWithEscapedTokenIsRejected(t *testing.T) {
+	tok := token()
+	called := writeTemp(t, "called.yml", "name: \"\\x65"+tok[1:]+"\"\non: workflow_call\njobs: {a: {runs-on: x}}\n")
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "call-shared.yml")
+	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"),
+		"--called", "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2="+called)
+	if code != 2 || !strings.Contains(errs, "does not accept tokens") {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	assertNoToken(t, tok, out, errs)
+}
+
+// B5: YAML errors are generic.
+func TestWorkflowYAMLErrorIsGeneric(t *testing.T) {
+	wf := writeTemp(t, "bad.yml", "on: [push\nname: very-specific-content\n")
+	code, _, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"))
+	if code != 2 || strings.Contains(errs, "very-specific-content") || !strings.Contains(errs, "invalid workflow YAML") {
+		t.Fatalf("exit %d stderr %q", code, errs)
 	}
 }

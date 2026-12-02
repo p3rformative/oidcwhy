@@ -53,6 +53,17 @@ type Context struct {
 	Notes       []string         `json:"notes,omitempty"`
 }
 
+// MaxContexts caps how many contexts one run may produce. The count is
+// computed from the parsed workflows before any context is built, so a small
+// input with a large triggers × refs × jobs × called-jobs product cannot
+// exhaust memory or flood stdout (Auditor F1).
+const MaxContexts = 10000
+
+// ErrTooManyContexts is returned when the inputs would produce more than
+// MaxContexts contexts. The message contains no input.
+var ErrTooManyContexts = fmt.Errorf("the workflows would produce more than %d job contexts; "+
+	"pass fewer workflows or narrow the branch and tag filters", MaxContexts)
+
 // Options control prediction.
 type Options struct {
 	// Ref fills in the ref wherever the workflow alone cannot decide it.
@@ -86,7 +97,11 @@ func Predict(facts input.RepoFacts, wfs []workflow.Workflow, opts Options) ([]Co
 		}
 	}
 
-	var out []Context
+	n, err := countContexts(wfs, called)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Context, 0, n)
 	for _, w := range wfs {
 		for _, t := range w.On {
 			if t.Event == "workflow_call" {
@@ -100,6 +115,50 @@ func Predict(facts input.RepoFacts, wfs []workflow.Workflow, opts Options) ([]Co
 		}
 	}
 	return out, nil
+}
+
+// countContexts returns the exact number of contexts Predict will build, or
+// ErrTooManyContexts. It only reads list lengths, and every addition and
+// multiplication is checked against MaxContexts, so it cannot overflow.
+func countContexts(wfs []workflow.Workflow, called map[string]workflow.Workflow) (int, error) {
+	total := 0
+	for _, w := range wfs {
+		perRef := 0
+		for _, j := range w.Jobs {
+			k := 1
+			if j.Uses != "" {
+				if cw, ok := called[j.Uses]; ok && len(cw.Jobs) > 0 {
+					k = len(cw.Jobs)
+				}
+			}
+			if k > MaxContexts-perRef {
+				return 0, ErrTooManyContexts
+			}
+			perRef += k
+		}
+		for _, t := range w.On {
+			if t.Event == "workflow_call" {
+				continue
+			}
+			refs := refCount(t)
+			if perRef > 0 && refs > (MaxContexts-total)/perRef {
+				return 0, ErrTooManyContexts
+			}
+			total += refs * perRef
+		}
+	}
+	return total, nil
+}
+
+// refCount mirrors the number of cases refsFor returns.
+func refCount(t workflow.Trigger) int {
+	if t.Event != "push" || t.Ignore || t.FilterInvalid {
+		return 1
+	}
+	if n := len(t.Branches) + len(t.Tags); n > 0 {
+		return n
+	}
+	return 1
 }
 
 // refCase is one ref a trigger can run on.
@@ -128,6 +187,9 @@ func refsFor(t workflow.Trigger, f input.RepoFacts, userRef string) []refCase {
 	case "push":
 		if t.Ignore {
 			return []refCase{unknown("REF-002", "branches-ignore or tags-ignore: any ref not ignored")}
+		}
+		if t.FilterInvalid {
+			return []refCase{unknown("WF-001", "a branch or tag filter has a value that is not a string")}
 		}
 		if len(t.Branches) == 0 && len(t.Tags) == 0 {
 			return []refCase{unknown("REF-002", "push without branch or tag filters runs for any branch or tag")}
@@ -163,6 +225,15 @@ func refsFor(t workflow.Trigger, f input.RepoFacts, userRef string) []refCase {
 }
 
 func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc refCase, j workflow.Job, called map[string]workflow.Workflow) []Context {
+	if j.UsesInvalid {
+		c := build(f, w, t, rc, envState{unknown: true, note: "uses is not a string"}, nil,
+			Value{Status: Unknown, Rules: []string{"WF-001"}, Notes: []string{"uses is not a string"}})
+		c.Job = j.ID
+		c.IDToken, c.IDTokenRule = callerGrant(w, j)
+		c.Notes = appendNote(c.Notes, "uses is not a string; the called workflow cannot be identified")
+		finish(&c)
+		return []Context{c}
+	}
 	if j.Uses == "" {
 		idt, rule, note := effectiveIDToken(w, j)
 		c := build(f, w, t, rc, envOf(j), j.Steps, nonReusableJWR())
@@ -196,6 +267,11 @@ func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc 
 		c.Job, c.CalledJob, c.Uses = j.ID, cj.ID, j.Uses
 		grant, _ := callerGrant(w, j)
 		c.IDToken, c.IDTokenRule = combine(grant, calledSide(cw, cj))
+		if cj.Uses != "" && c.IDToken == workflow.IDTokenWrite {
+			// The nested workflow can downgrade again; write is only an upper bound.
+			c.IDToken = workflow.IDTokenUnknown
+			c.Notes = appendNote(c.Notes, "id-token is at most write: the nested workflow can still downgrade it")
+		}
 		c.Notes = appendNote(c.Notes, callerNote(w, j))
 		if !cw.IsReusable() {
 			c.Notes = appendNote(c.Notes, "the called file does not declare on.workflow_call")
@@ -213,8 +289,8 @@ type envState struct {
 }
 
 func envOf(j workflow.Job) envState {
-	if j.EnvironmentExpr {
-		return envState{unknown: true, note: "environment name uses an expression"}
+	if j.EnvironmentUnknown {
+		return envState{unknown: true, note: j.EnvironmentNote}
 	}
 	return envState{name: j.Environment}
 }
@@ -255,6 +331,8 @@ func build(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc refCas
 
 	if w.HasName {
 		c.Claims["workflow"] = p("CLM-004", w.Name)
+	} else if w.NameInvalid {
+		c.Claims["workflow"] = Value{Status: Unknown, Rules: []string{"WF-001"}, Notes: []string{"name is not a string"}}
 	} else {
 		c.Claims["workflow"] = u("CLM-004", "workflow has no name:; the docs do not say what the claim holds then")
 	}
@@ -303,6 +381,8 @@ func audience(steps []workflow.Step) (Value, bool) {
 		}
 		a, ok := s.With["audience"]
 		switch {
+		case s.WithNonString["audience"]:
+			return Value{Status: Unknown, Rules: []string{"WF-001"}, Notes: []string{"audience is not a string"}}, true
 		case !ok:
 			return Value{Status: Predicted, Values: []string{"sts.amazonaws.com"}, Rules: []string{"AUD-001"},
 				Notes: []string{"configure-aws-credentials default audience"}}, true
@@ -408,6 +488,10 @@ func combine(grant workflow.IDToken, called workflow.Permissions) (workflow.IDTo
 }
 
 func finish(c *Context) {
+	if c.Event == "pull_request" && c.IDToken != workflow.IDTokenNone {
+		c.Notes = appendNote(c.Notes, "applies to pull requests from branches of the same repository; "+
+			"for pull requests from forks the GITHUB_TOKEN is read-only, and the docs do not say whether an OIDC token can be requested")
+	}
 	if c.IDToken == workflow.IDTokenNone {
 		c.Notes = appendNote(c.Notes, "id-token is none: this job cannot request an OIDC token")
 	}

@@ -91,7 +91,7 @@ jobs:
 	if len(w.Jobs) != 3 || w.Jobs[0].ID != "a" || w.Jobs[1].ID != "b" {
 		t.Fatalf("jobs not sorted: %+v", w.Jobs)
 	}
-	if w.Jobs[0].Uses == "" || w.Jobs[1].Environment != "production" || !w.Jobs[2].EnvironmentExpr {
+	if w.Jobs[0].Uses == "" || w.Jobs[1].Environment != "production" || !w.Jobs[2].EnvironmentUnknown {
 		t.Fatalf("got %+v", w.Jobs)
 	}
 	if len(w.Jobs[1].Steps) != 1 || w.Jobs[1].Steps[0].With["audience"] != "sts.amazonaws.com" {

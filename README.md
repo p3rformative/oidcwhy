@@ -2,7 +2,7 @@
 
 **Which claim fails, and why.**
 
-Your GitHub Actions job stops with `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, and nothing says which claim the AWS trust policy rejected. Today oidcwhy reads workflows and predicts the OIDC claims of each job. Checking those claims against the trust policy is planned.
+Your GitHub Actions job stops with `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, and nothing says which claim the AWS trust policy rejected. Today oidcwhy reads workflows and predicts a documented subset of each job's OIDC claims. Checking those claims against the trust policy is planned.
 
 ![status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange) ![license: MIT](https://img.shields.io/badge/license-MIT-blue)
 

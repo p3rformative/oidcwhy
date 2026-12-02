@@ -8,7 +8,7 @@ Sources were checked on 1 Dec 2026 (America/Mexico_City). Rule IDs appear in the
 
 Quoted wording in the Source and Doc wording columns, and the `octo-org` / `octo-repo` examples in the tests, come from [GitHub Docs, "OpenID Connect reference"](https://docs.github.com/en/actions/reference/security/oidc), licensed by GitHub under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Code samples in GitHub Docs are licensed under MIT.
 
-Quoted wording from the other GitHub Docs pages cited below (events, workflow syntax, reusable workflows) is also from GitHub Docs under CC BY 4.0. The `audience` default is quoted from `action.yml` of aws-actions/configure-aws-credentials (MIT).
+Quoted wording from the other GitHub Docs pages cited below (events, workflow syntax, reusable workflows) is also from GitHub Docs under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The `audience` default is quoted from [`action.yml`](https://github.com/aws-actions/configure-aws-credentials/blob/v6.3.2/action.yml) of aws-actions/configure-aws-credentials v6.3.2 (MIT).
 
 ## `sub` format (immutable vs legacy)
 
@@ -57,7 +57,15 @@ Implemented in `internal/workflow` (parsing) and `internal/claims` (prediction).
 - [SYNTAX] [Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax).
 - [REUSE] [Reusing workflow configurations](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations).
 - [OIDC-REUSE] [Using OpenID Connect with reusable workflows](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows).
-- [CAC] `action.yml` of [aws-actions/configure-aws-credentials](https://github.com/aws-actions/configure-aws-credentials/blob/main/action.yml), checked at v6.3.2.
+- [CAC] [`action.yml`](https://github.com/aws-actions/configure-aws-credentials/blob/v6.3.2/action.yml) of aws-actions/configure-aws-credentials v6.3.2.
+
+### Input limits and value types
+
+| ID | Rule | Source |
+|---|---|---|
+| WF-001 | A value that is not a string where GitHub expects a name or ref makes the dependent claim `UNKNOWN`. This covers `name`, `environment` (or `environment.name`), an item in `branches`/`tags`, `uses`, `permissions` / `id-token`, and the `audience` input. For example, `environment: 2024` makes `environment` and `sub` `UNKNOWN`, and `branches: [main, 2024]` makes the push `ref` `UNKNOWN` instead of dropping `2024`. | Design rule. The YAML parser has already turned `2024` into a number, and the docs do not say how GitHub converts such values back to text (`2024`, `2024.0`, `true`/`True`). Using the node's original text would be a guess, so oidcwhy reports `UNKNOWN`. |
+| WF-002 | One run produces at most 10,000 job contexts. The count (triggers × refs × jobs × called jobs, summed over workflows) is computed from list lengths **before** any context is built. Every addition and multiplication is checked against the cap, so it cannot overflow. Above the cap, the command exits 2 with a generic message that does not echo the input. | Auditor F1: a 7.6 KB input produced 96 MB of output. |
+| — | YAML parse errors are reported only as "invalid workflow YAML", because parser messages can quote the input. | Design rule. |
 
 ### `ref`
 
@@ -95,7 +103,7 @@ The `ref` claim is "the git ref that triggered the workflow run" [OIDC]. oidcwhy
 | JWR-002 | `uses: ...@<40-hex SHA>` → `OWNER/REPO/PATH@SHA`. | [OIDC-REUSE] example: `job_workflow_ref:octo-org/octo-automation/.github/workflows/deployment.yml@ 10040c56...` (the stray space in the doc is treated as a typo). |
 | JWR-003 | `uses: ./...` or `$/...` (same repository) → `UNKNOWN`. The called workflow runs "from the same commit as the caller workflow", but the docs do not show the ref part of `job_workflow_ref` for this form. | [SYNTAX] `jobs.<job_id>.uses`. |
 | JWR-004 | A job that does not call a reusable workflow → `job_workflow_ref` `UNKNOWN`. The OIDC reference defines it only "For jobs using a reusable workflow". A maintainer comment in [configure-aws-credentials#1997](https://github.com/aws-actions/configure-aws-credentials/issues/1997) says it matches `workflow_ref` otherwise; that is not GitHub documentation, so it is only a note. | [OIDC]. |
-| JWR-005 | Nested reusable workflows (a called job that itself has `uses:`) → `UNKNOWN`. | Not modeled. |
+| JWR-005 | Nested reusable workflows (a called job that itself has `uses:`) → `UNKNOWN`. An `id-token` that would be `write` becomes `UNKNOWN` ("at most write"), because the nested workflow can still downgrade it. | Not modeled. [REUSE]: permissions "can be only downgraded". |
 | — | `job_workflow_ref` stays name-based even when the `sub` is immutable. | [OIDC-REUSE] examples are name-based. The [OIDC] reference puts owner and repository IDs only in the `sub`. |
 
 If the called workflow is not provided (`--called USES=FILE`, or a local file among the `--workflow` inputs), the caller job gets one partial result. Its environment and `sub` are `UNKNOWN`.
@@ -110,6 +118,10 @@ If the called workflow is not provided (`--called USES=FILE`, or a local file am
 | PERM-004 | Reusable workflows: the grant is the calling job's own `permissions`. Without one, the grant is `UNKNOWN`, because the called workflow then gets the default permissions. The called job or workflow can only downgrade. | [REUSE]: "If `jobs.<job_id>.permissions` is not specified in the calling job, the called workflow will have the default permissions for the `GITHUB_TOKEN`" and "can be only downgraded (not elevated) by the called workflow." |
 
 A job whose effective `id-token` is `none` cannot request a token. The output says so.
+
+**Workflow-level permissions in a caller (the docs disagree).** The [OIDC] reference says: "For reusable workflows outside your enterprise or organization, set the `permissions` setting for `id-token` to `write` explicitly at the caller workflow or job level." That implies the caller's workflow-level key counts. [REUSE] says: "If `jobs.<job_id>.permissions` is not specified in the calling job, the called workflow will have the default permissions for the `GITHUB_TOKEN`." That implies only the calling job's key counts. oidcwhy follows [REUSE] for the grant, which gives `UNKNOWN` rather than `write` when only the caller's workflow-level key sets `id-token`. It says so in a note. This rules out a false `write` until it can be tested against a real run.
+
+**Pull requests from forks.** For `pull_request`, [EVENTS] says "The `GITHUB_TOKEN` has read-only permissions in pull requests from forked repositories". The docs do not say whether a fork's run can request an OIDC token at all. The predictions describe pull requests from branches of the same repository, and every `pull_request` context that does not have `id-token: none` carries a note saying so.
 
 ## Planned rules (not implemented yet)
 
