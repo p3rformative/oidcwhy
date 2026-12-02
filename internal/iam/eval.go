@@ -128,6 +128,19 @@ func githubKey(key string) (name string, info KeyInfo, ok bool) {
 	return name, info, ok
 }
 
+// ProviderClaim reports whether key is a condition key of the GitHub OIDC
+// provider (token.actions.githubusercontent.com:NAME, case-insensitive,
+// KEY-001), the claim name in lower case, and whether AWS lists it (KEY-002).
+func ProviderClaim(key string) (name string, listed, ok bool) {
+	k := strings.ToLower(key)
+	if !strings.HasPrefix(k, Provider+":") {
+		return "", false, false
+	}
+	name = strings.TrimPrefix(k, Provider+":")
+	_, listed = GitHubKeys[name]
+	return name, listed, true
+}
+
 // Verdict of a trust policy for one request.
 type Verdict string
 
@@ -148,18 +161,22 @@ type CondResult struct {
 
 // StatementResult is the evaluation of one statement.
 type StatementResult struct {
-	Index           int          `json:"index"`
-	Sid             string       `json:"sid,omitempty"`
-	Effect          string       `json:"effect"`
-	Applies         Tri          `json:"applies"`
-	EffectReason    string       `json:"effect_reason,omitempty"`
-	Principal       Tri          `json:"principal"`
-	PrincipalReason string       `json:"principal_reason"`
-	Action          Tri          `json:"action"`
-	ActionReason    string       `json:"action_reason"`
-	Unsupported     []string     `json:"unsupported,omitempty"`
-	Conditions      []CondResult `json:"conditions,omitempty"`
-	Notes           []string     `json:"notes,omitempty"`
+	Index           int    `json:"index"`
+	Sid             string `json:"sid,omitempty"`
+	Effect          string `json:"effect"`
+	Applies         Tri    `json:"applies"`
+	EffectReason    string `json:"effect_reason,omitempty"`
+	Principal       Tri    `json:"principal"`
+	PrincipalReason string `json:"principal_reason"`
+	// PrincipalInferred is true when a Deny applies to the caller only through
+	// a "*" principal. AWS does not document that case for
+	// AssumeRoleWithWebIdentity; the verdict is unchanged (POL-003).
+	PrincipalInferred bool         `json:"principal_inferred,omitempty"`
+	Action            Tri          `json:"action"`
+	ActionReason      string       `json:"action_reason"`
+	Unsupported       []string     `json:"unsupported,omitempty"`
+	Conditions        []CondResult `json:"conditions,omitempty"`
+	Notes             []string     `json:"notes,omitempty"`
 }
 
 // Result is the trust policy verdict for one request.
@@ -278,6 +295,7 @@ func evalStatement(p Policy, s Statement, req Request) StatementResult {
 		sr.EffectReason = "Effect must be Allow or Deny (case sensitive) [POL-002]"
 	}
 	sr.Principal, sr.PrincipalReason = evalPrincipal(p, s)
+	sr.PrincipalInferred = sr.Principal == True && sr.PrincipalReason == denyWildcardReason
 	applies = and(applies, sr.Principal)
 	sr.Action, sr.ActionReason = evalAction(p, s)
 	applies = and(applies, sr.Action)
@@ -319,9 +337,14 @@ func evalPrincipal(pol Policy, s Statement) (Tri, string) {
 		return Unknown, "Principal has no entries [POL-003]"
 	}
 	result, reason := False, ""
+	wildcard := false
 	for _, e := range p.Entries {
 		r, why := evalPrincipalEntry(pol, e, allow)
 		switch {
+		case r == True && why == denyWildcardReason:
+			// Keep looking: an entry the docs cover (the GitHub provider)
+			// is a better reason than the "*" inference. Same verdict.
+			wildcard = true
 		case r == True:
 			return True, why
 		case r == Unknown && result != Unknown:
@@ -330,16 +353,25 @@ func evalPrincipal(pol Policy, s Statement) (Tri, string) {
 			reason = why
 		}
 	}
+	if wildcard {
+		return True, denyWildcardReason
+	}
 	return result, reason
 }
 
+// denyWildcardReason is the principal reason of a Deny that applies through
+// "*". evalStatement compares against it to set PrincipalInferred.
+const denyWildcardReason = "a \"*\" principal covers all principals, including the caller of AssumeRoleWithWebIdentity [POL-003]"
+
 // wildcardAll is "*" or {"AWS": "*"}: all principals. In a Deny it covers the
-// web identity caller; in an Allow it never makes a statement apply.
+// web identity caller; in an Allow it never makes a statement apply. The
+// verdicts here are fixed by the project owner's decision (POL-003): do not
+// change them; only the reason text may change.
 func wildcardAll(allow bool) (Tri, string) {
 	if allow {
 		return Unknown, "a \"*\" principal in an Allow grants access to everyone; oidcwhy never turns it into ALLOW [POL-003]"
 	}
-	return True, "a \"*\" principal covers all principals [POL-003]"
+	return True, denyWildcardReason
 }
 
 func evalPrincipalEntry(pol Policy, e PrincipalEntry, allow bool) (Tri, string) {

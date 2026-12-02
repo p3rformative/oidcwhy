@@ -535,3 +535,61 @@ func globNoBudget(p, s string) bool {
 	m, _ := (*Budget)(nil).glob(p, s)
 	return m
 }
+
+// Follow-up to the review of PR 3 (POL-003): a Deny that applies through "*" is
+// still DENY, and the result says the reason is an inference.
+func TestDenyStarInference(t *testing.T) {
+	deny := func(principal, action, cond string) string {
+		s := `{"Effect":"Deny","Principal":` + principal + `,"Action":"` + action + `"`
+		if cond != "" {
+			s += `,"Condition":` + cond
+		}
+		return s + "}"
+	}
+	const (
+		assume = "sts:AssumeRoleWithWebIdentity"
+		subEq  = `{"StringEquals":{"token.actions.githubusercontent.com:sub":"repo:example-org/example-repo:ref:refs/heads/main"}}`
+		orgID  = `{"StringEquals":{"aws:PrincipalOrgID":"o-example12345"}}`
+	)
+	allow := stmt("Allow", okCond)
+	arn := `"arn:aws:iam::123456789012:role/example-other"`
+	for _, c := range []struct {
+		name         string
+		deny         string
+		want         Verdict
+		wantInferred bool
+	}{
+		{"star", deny(`"*"`, assume, ""), Deny, true},
+		{"AWS star", deny(`{"AWS":"*"}`, assume, ""), Deny, true},
+		{"AWS list with an ARN first", deny(`{"AWS":[`+arn+`,"*"]}`, assume, ""), Deny, true},
+		{"star with a true sub condition", deny(`"*"`, assume, subEq), Deny, true},
+		// aws:PrincipalOrgID is not a key of the web identity request: the
+		// condition is UNKNOWN, so the Deny may apply and the result is UNKNOWN.
+		{"star with aws:PrincipalOrgID", deny(`"*"`, assume, orgID), VerdictUnkn, true},
+		// An Action that does not match: the Deny does not apply.
+		{"star with another action", deny(`"*"`, "s3:GetObject", ""), Allow, true},
+		// The GitHub provider ARN decides before "*" is reached: documented, not inferred.
+		{"provider ARN before star", deny(`{"Federated":"`+ghARN+`","AWS":"*"}`, assume, ""), Deny, false},
+	} {
+		r := Evaluate(mustParse(t, doc(allow, c.deny)), withAMRReq())
+		if r.Verdict != c.want {
+			t.Errorf("%s: got %s (%s), want %s", c.name, r.Verdict, r.Reason, c.want)
+		}
+		if got := r.Statements[1].PrincipalInferred; got != c.wantInferred {
+			t.Errorf("%s: PrincipalInferred = %v, want %v", c.name, got, c.wantInferred)
+		}
+	}
+	// An Allow with "*" is never ALLOW and is not an inference.
+	r := Evaluate(mustParse(t, doc(`{"Effect":"Allow","Principal":"*","Action":"`+assume+`","Condition":`+okCond+`}`)), withAMRReq())
+	if r.Verdict == Allow || r.Statements[0].PrincipalInferred {
+		t.Errorf("Allow star: %s inferred=%v", r.Verdict, r.Statements[0].PrincipalInferred)
+	}
+}
+
+func withAMRReq() Request {
+	r := mapReq{"amr": "authenticated"}
+	for k, v := range baseReq {
+		r[k] = v
+	}
+	return r
+}
