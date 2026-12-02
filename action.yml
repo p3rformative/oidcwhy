@@ -103,8 +103,9 @@ runs:
         OIDCWHY_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
       run: |
         # Inputs arrive as environment variables and are passed as separate
-        # arguments, never interpolated into this script.
-        set -uo pipefail
+        # arguments, never interpolated into this script. The runner starts
+        # bash with -e; turn it off so the exit code of oidcwhy can be read.
+        set +e -u -o pipefail
         args=(explain --policy "$OIDCWHY_POLICY" --format "$OIDCWHY_FORMAT")
         while IFS= read -r line; do
           [ -n "$line" ] && args+=(--workflow "$line")
