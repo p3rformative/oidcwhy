@@ -7,7 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 
+	"github.com/p3rformative/oidcwhy/internal/claims"
+	"github.com/p3rformative/oidcwhy/internal/explain"
+	"github.com/p3rformative/oidcwhy/internal/iam"
 	"github.com/p3rformative/oidcwhy/internal/input"
 	"github.com/p3rformative/oidcwhy/internal/subclaim"
 )
@@ -21,29 +25,58 @@ const (
 // Version is set at build time with -ldflags "-X .../internal/cli.Version=...".
 var Version = "0.0.0-dev"
 
-const usage = `oidcwhy: which claim fails, and why.
+// usage is the help text. The limits in it are built from the constants the
+// code enforces, so the text cannot drift (EXP-003).
+var usage = fmt.Sprintf(`oidcwhy: which claim fails, and why.
 
 Usage:
   oidcwhy sub --repo-facts FILE --event EVENT [--ref REF] [--environment NAME] [--format text|json]
   oidcwhy claims --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF] [--format text|json]
   oidcwhy explain --policy FILE [--role-arn ARN] --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF]
   oidcwhy explain --policy FILE [--role-arn ARN] --claims FILE
+  oidcwhy lint [--policy FILE] [--workflow FILE ... --repo-facts FILE [--called USES=FILE ...]]
   oidcwhy version
 
 Commands:
   sub       Predict the default OIDC "sub" claim for one job context.
   claims    Predict a documented subset of the OIDC claims of every job x trigger x
-            environment x ref in workflows (at most 10,000 contexts per run).
+            environment x ref in workflows (at most %s contexts per run).
   explain   Check those claims, or decoded claims from --claims (never a token),
             against an IAM trust policy, using a documented subset of IAM. Says which
             condition fails and why. Without the role's ARN (--role-arn, or
             Role.Arn in get-role output) the provider's account cannot be checked
             and the result is UNKNOWN. Text output only. Exit 0 if every checked
             context is ALLOW, 1 if any is DENY or UNKNOWN, 2 on an input error.
+  lint      Warn about policy conditions on claims AWS does not list for GitHub
+            (workflow_ref, repo_property_*, others) and about jobs with id-token
+            that run on pull_request_target. Text output only. Exit 0 if there is
+            no warning, 1 if there is any, 2 on an input error.
   version   Print the version.
 
-Planned, not in this build: JSON and SARIF output for "explain", and lint rules.
-`
+Limits (an input over a limit is an input error, exit 2, unless noted):
+  trust policy   %s characters, whitespace not counted (IAM's maximum); %d statements
+  claims file    %d KiB; %d top-level claims; lists of %d values
+  contexts       %s per run
+  report         %d MiB for claims, explain and lint; a larger report is not printed (exit 2)
+  text output    each value cut to %d characters and each list to %d values;
+                 the JSON output of claims is not cut
+  explain        also stops before evaluating when contexts x policy size is over %s
+                 or the comparison cost is over %s steps (docs/rules.md, EXP-003)
+
+Planned, not in this build: JSON and SARIF output for "explain".
+`, thousands(claims.MaxContexts), thousands(iam.MaxPolicyChars), iam.MaxStatements,
+	input.MaxClaimsBytes>>10, input.MaxClaims, input.MaxClaimsValues,
+	thousands(claims.MaxContexts), MaxOutputBytes>>20, MaxShownChars, MaxShownValues,
+	thousands(explain.MaxWork), thousands(explain.MaxCompareSteps))
+
+// thousands formats n with commas, as the docs write limits.
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
 
 // Run executes the CLI and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -72,6 +105,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	case "explain":
 		return runExplain(args[1:], stdout, stderr)
+	case "lint":
+		return runLint(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "oidcwhy: unknown command\n\n%s", usage)
 		return exitInput

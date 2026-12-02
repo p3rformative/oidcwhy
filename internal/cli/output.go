@@ -11,7 +11,12 @@ import (
 // MaxOutputBytes caps what claims and explain print. Output is built in
 // memory first and written only if it fits, so a run never floods stdout
 // with partial output (EXP-003, WF-002).
-const MaxOutputBytes = 4 << 20
+//
+// It is sized for a run at the context limit (10,000 contexts, see
+// claims.MaxContexts): measured with a synthetic workflow, 10,000 contexts
+// took 9.7 MB as text and 28.6 MB as JSON, so 64 MiB leaves about twice the
+// JSON size for longer names. A bigger report is refused, never cut.
+const MaxOutputBytes = 64 << 20
 
 // maxOutput is MaxOutputBytes; tests lower it.
 var maxOutput = MaxOutputBytes
