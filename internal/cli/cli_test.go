@@ -323,3 +323,179 @@ func TestWorkflowYAMLErrorIsGeneric(t *testing.T) {
 		t.Fatalf("exit %d stderr %q", code, errs)
 	}
 }
+
+// The README shows the full, exact output of two explain runs.
+func TestReadmeExplainOutputMatches(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join("..", "..")
+	runs := []struct {
+		shown string
+		args  []string
+		code  int
+	}{
+		{
+			"$ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.yml --policy testdata/policies/legacy-sub.json --repo-facts testdata/repofacts/new-service-full.yaml",
+			[]string{"explain", "--workflow", filepath.Join(root, "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml"),
+				"--policy", filepath.Join(root, "testdata", "policies", "legacy-sub.json"), "--repo-facts", fixture("new-service-full.yaml")},
+			1,
+		},
+		{
+			"$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/policies/immutable-any-ref.json",
+			[]string{"explain", "--claims", filepath.Join(root, "testdata", "claims", "pull-request.json"),
+				"--policy", filepath.Join(root, "testdata", "policies", "immutable-any-ref.json")},
+			1,
+		},
+	}
+	for _, r := range runs {
+		code, out, errs := run(r.args...)
+		if code != r.code {
+			t.Fatalf("exit %d, stderr %q", code, errs)
+		}
+		out = strings.ReplaceAll(out, filepath.ToSlash(root)+"/", "")
+		block := "```text\n" + r.shown + "\n\n" + out + "```\n"
+		if !strings.Contains(string(readme), block) {
+			t.Errorf("README does not contain the real output block:\n%s", block)
+		}
+	}
+}
+
+func policyFixture(name string) string {
+	return filepath.Join("..", "..", "testdata", "policies", name)
+}
+
+func TestExplainCommand(t *testing.T) {
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	code, out, errs := run("explain", "--workflow", wf, "--policy", policyFixture("immutable-any-ref.json"), "--repo-facts", fixture("new-service-full.yaml"))
+	if code != 1 || errs != "" {
+		t.Fatalf("exit %d stderr %q", code, errs)
+	}
+	for _, want := range []string{"summary: 8 contexts: 6 ALLOW, 1 DENY, 1 UNKNOWN, 0 skipped", "[EVAL-001]", "[EVAL-003]", "[EVAL-004]", "[EXP-002]"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	// All ALLOW: exit 0.
+	allow := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}}}`)
+	readme := filepath.Join("..", "..", "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml")
+	if code, out, errs := run("explain", "--workflow", readme, "--policy", allow, "--repo-facts", fixture("new-service-full.yaml")); code != 0 || !strings.Contains(out, "1 ALLOW") {
+		t.Errorf("all allow: exit %d\n%s%s", code, out, errs)
+	}
+	// get-role output is accepted.
+	getRole := writeTemp(t, "role.json", `{"Role":{"AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}}}}}`)
+	if code, _, errs := run("explain", "--claims", filepath.Join("..", "..", "testdata", "claims", "decoded.json"), "--policy", getRole); code != 0 {
+		t.Errorf("get-role: exit %d %q", code, errs)
+	}
+}
+
+func TestExplainSkipsJobsWithoutAWS(t *testing.T) {
+	wf := writeTemp(t, "w.yml", "on: {push: {branches: [main]}}\npermissions: {id-token: none}\njobs:\n  lint: {runs-on: x}\n")
+	code, out, _ := run("explain", "--workflow", wf, "--policy", policyFixture("legacy-sub.json"), "--repo-facts", fixture("new-service-full.yaml"))
+	if code != 0 || !strings.Contains(out, "SKIPPED [EXP-001]") || !strings.Contains(out, "1 skipped") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+func TestExplainInputErrors(t *testing.T) {
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	pol := policyFixture("legacy-sub.json")
+	cases := map[string][]string{
+		"no policy":          {"explain", "--claims", claimsFile},
+		"no input":           {"explain", "--policy", pol},
+		"claims and wf":      {"explain", "--policy", pol, "--claims", claimsFile, "--workflow", wf},
+		"claims and facts":   {"explain", "--policy", pol, "--claims", claimsFile, "--repo-facts", fixture("new-service-full.yaml")},
+		"wf without facts":   {"explain", "--policy", pol, "--workflow", wf},
+		"unknown flag":       {"explain", "--format", "sarif", "--policy", pol, "--claims", claimsFile},
+		"positional":         {"explain", "--policy", pol, "--claims", claimsFile, "extra"},
+		"missing policy":     {"explain", "--policy", "does-not-exist.json", "--claims", claimsFile},
+		"yaml policy":        {"explain", "--policy", fixture("new-service-full.yaml"), "--claims", claimsFile},
+		"bad called":         {"explain", "--policy", pol, "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--called", "nofile"},
+		"duplicate key":      {"explain", "--policy", writeTemp(t, "d.json", `{"Statement":[],"Statement":[]}`), "--claims", claimsFile},
+		"claims without sub": {"explain", "--policy", pol, "--claims", writeTemp(t, "c.json", `{"aud":"sts.amazonaws.com"}`)},
+	}
+	for name, args := range cases {
+		code, out, errs := run(args...)
+		if code != 2 || out != "" || !strings.HasPrefix(errs, "oidcwhy explain:") {
+			t.Errorf("%s: exit %d stdout %q stderr %q", name, code, out, errs)
+		}
+	}
+}
+
+// The same token guard as the other commands: arguments, the policy file and
+// the claims file, including escaped tokens that only appear after decoding.
+func TestExplainRejectsTokens(t *testing.T) {
+	tok := token()
+	pol := policyFixture("legacy-sub.json")
+	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	escaped := "\\u0065" + tok[1:]
+	cases := map[string][]string{
+		"token as claims path": {"explain", "--policy", pol, "--claims", tok},
+		"token as policy path": {"explain", "--policy", tok, "--claims", claimsFile},
+		"token in policy file": {"explain", "--policy", writeTemp(t, "p.json", `{"Statement":{"Sid":"`+escaped+`"}}`), "--claims", claimsFile},
+		"token in claims file": {"explain", "--policy", pol, "--claims", writeTemp(t, "c.json", `{"sub":"`+escaped+`"}`)},
+		"raw token in claims":  {"explain", "--policy", pol, "--claims", writeTemp(t, "c.txt", tok)},
+	}
+	for name, args := range cases {
+		code, out, errs := run(args...)
+		if code != 2 || !strings.Contains(errs, "does not accept tokens") {
+			t.Errorf("%s: exit %d stderr %q", name, code, errs)
+		}
+		assertNoToken(t, tok, out, errs)
+	}
+}
+
+// The context cap applies to explain as well: exit 2, no output, no echo.
+func TestExplainContextCap(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("on:\n  push:\n    branches: [")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&b, "secretbranch%d,", i)
+	}
+	b.WriteString("main]\njobs:\n")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&b, "  j%d: {runs-on: x}\n", i)
+	}
+	wf := writeTemp(t, "big.yml", b.String())
+	code, out, errs := run("explain", "--workflow", wf, "--policy", policyFixture("legacy-sub.json"), "--repo-facts", fixture("new-service-full.yaml"))
+	if code != 2 || out != "" || !strings.Contains(errs, "more than 10000") || strings.Contains(errs, "secretbranch") {
+		t.Fatalf("exit %d stdout %d bytes stderr %q", code, len(out), errs)
+	}
+}
+
+func TestExplainWorkLimit(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("on:\n  push:\n    branches: [")
+	for i := 0; i < 99; i++ {
+		fmt.Fprintf(&b, "b%d,", i)
+	}
+	b.WriteString("main]\npermissions: {id-token: write}\njobs:\n")
+	for i := 0; i < 99; i++ {
+		fmt.Fprintf(&b, "  j%d:\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v6\n", i)
+	}
+	wf := writeTemp(t, "w.yml", b.String())
+	// 9,900 contexts × a policy weight above 10 exceeds the 100,000 budget.
+	pol := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":["a","b","c","d","e","f","g","h","i","j","k","l"]}}}}`)
+	start := time.Now()
+	code, out, errs := run("explain", "--workflow", wf, "--policy", pol, "--repo-facts", fixture("new-service-full.yaml"))
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("took %v", time.Since(start))
+	}
+	if code != 2 || out != "" || !strings.Contains(errs, "condition checks") {
+		t.Fatalf("exit %d stdout %d bytes stderr %q", code, len(out), errs)
+	}
+}
+
+func TestHelpText(t *testing.T) {
+	_, out, _ := run("help")
+	for _, want := range []string{"documented subset of the OIDC claims", "at most 10,000 contexts", "explain --policy FILE --claims FILE", "never a token"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("help is missing %q", want)
+		}
+	}
+	if strings.Contains(out, "Planned, not in this build: \"oidcwhy explain\"") {
+		t.Error("help still says explain is planned")
+	}
+}
