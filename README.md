@@ -1,107 +1,176 @@
 # oidcwhy
 
-When a GitHub Actions job fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity`, the error does not say which claim failed. oidcwhy takes the workflow and the IAM trust policy together and explains why the assume-role succeeded or was denied, job by job, with the expected claim, the actual claim, and a minimal fix.
+**Which claim fails, and why.**
+
+Your GitHub Actions job stops with `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, and nothing says which claim the AWS trust policy rejected. Today oidcwhy predicts the `sub` claim for one job context. Reading the workflow and the trust policy together, job by job, is planned.
+
+![status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange) ![license: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 ## Status
 
-Idea / pre-alpha. Nothing is built yet. This repository holds the product definition and the research behind it. There is no CLI, no GitHub Action, and no release.
+**Pre-alpha. Not usable yet.** There is no release, no installer, and no GitHub Action.
+
+What exists today:
+
+- `oidcwhy sub` predicts the default `sub` claim for one job context. It covers both the legacy and the immutable format, as well as `%3A` encoding.
+- Offline loaders for repo facts and decoded claims (JSON or YAML) that reject any JWT.
+- Tests built on synthetic fixtures and on the examples in GitHub's documentation.
+
+Attribution for quoted GitHub Docs wording and examples: see [docs/rules.md](docs/rules.md#attribution).
+
+`oidcwhy explain`, the IAM evaluator, lint rules, JSON and SARIF reports for `explain`, and the GitHub Action are planned. Everything below labeled *planned* does not run yet.
 
 ## The problem
 
-The message from `aws-actions/configure-aws-credentials` is a single generic denial. The real causes are many and different:
+`aws-actions/configure-aws-credentials` reports every trust-policy mismatch with the same generic denial. The `sub` claim GitHub sends depends on the job context, so a policy that works for one job silently fails for another ([GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc)):
 
-- The `sub` claim changes with context. It includes `environment:<name>` when the job uses an environment, `pull_request` on pull-request events, or `ref:refs/heads/<branch>` otherwise, and colons inside values are encoded as `%3A` ([GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc)). Real cases: [configure-aws-credentials#454](https://github.com/aws-actions/configure-aws-credentials/issues/454) (19 👍, 17 comments) and [#1238](https://github.com/aws-actions/configure-aws-credentials/issues/1238) (6 comments).
-- **The 2026 `sub` format change is the strongest trigger.** Since 15 Jul 2026, new repositories, and repositories that are renamed or transferred, emit `repo:owner@OWNER_ID/repo@REPO_ID:...` ([GitHub changelog, 23 Apr 2026, updated 10 Jun 2026](https://github.blog/changelog/2026-04-23-immutable-subject-claims-for-github-actions-oidc-tokens/)). Trust policies written for the older format fail with the same generic error. Reports: [#1888](https://github.com/aws-actions/configure-aws-credentials/issues/1888) (new repo) and [#1938](https://github.com/aws-actions/configure-aws-credentials/issues/1938) (renamed repo). The official action README now warns about this mismatch.
-- Operator mistakes: `StringEquals` with a literal `*`, `ForAllValues:` on an Allow (true when the claim is missing), and case mismatches in `sub`.
-- The other side of the problem is a role that **succeeds when it should not**. [Datadog Security Labs](https://securitylabs.datadoghq.com/articles/exploring-github-to-aws-keyless-authentication-flaws/) (27 Jul 2023, updated 18 Jun 2025) collected "over 500 unique role ARNs from over 275 unique AWS accounts" in public workflows and assumed roles that did not validate `sub`. Since June 2025 AWS blocks creating that pattern, but existing roles remain.
+- `repo:OWNER/REPO:environment:NAME` when the job references an environment. See [configure-aws-credentials#454](https://github.com/aws-actions/configure-aws-credentials/issues/454).
+- `repo:OWNER/REPO:pull_request` on `pull_request` events without an environment.
+- `repo:OWNER/REPO:ref:refs/heads/BRANCH` (or `refs/tags/TAG`) otherwise.
+- Any `:` inside a value is encoded as `%3A`.
 
-Evidence collected from the GitHub search API and issue pages on 26 Nov 2026 (America/Mexico_City). Search `total_count` values are approximate and include noise:
+**The immutable `sub` format.** Repositories created after 15 Jul 2026, and repositories renamed or transferred after that date, emit `repo:OWNER@OWNER-ID/REPO@REPO-ID:...` instead of `repo:OWNER/REPO:...` ([GitHub changelog](https://github.blog/changelog/2026-04-23-immutable-subject-claims-for-github-actions-oidc-tokens/)). A trust policy written for the old format fails with the same generic error. See [configure-aws-credentials#1888](https://github.com/aws-actions/configure-aws-credentials/issues/1888) (new repository) and [#1938](https://github.com/aws-actions/configure-aws-credentials/issues/1938) (renamed repository).
 
-| Signal | Figure | Source |
-|---|---|---|
-| Issues and PRs with the exact phrase `"Not authorized to perform sts:AssumeRoleWithWebIdentity"` | 1,889 | GitHub search API |
-| Mentions of `AssumeRoleWithWebIdentity` in issues/PRs created since 15 Jul 2026 | 5,820 in about 4.4 months, versus 2,699 from 1 Jan to 14 Jul 2026 | GitHub search API. This coincides with the immutable-`sub` change; it does not prove that change is the cause. |
-| Canonical question on OIDC and session tags | 106 👍, 48 comments | [configure-aws-credentials#419](https://github.com/aws-actions/configure-aws-credentials/issues/419) |
-| Repeated generic-error threads | 22 👍 / 14 👍 / 15 👍 / 19 👍 | [#1137](https://github.com/aws-actions/configure-aws-credentials/issues/1137), [#318](https://github.com/aws-actions/configure-aws-credentials/issues/318), [#306](https://github.com/aws-actions/configure-aws-credentials/issues/306), [#454](https://github.com/aws-actions/configure-aws-credentials/issues/454) |
-| Terraform support for the immutable format | 57 👍, open since 17 Jul 2026 | [terraform-provider-github#3548](https://github.com/integrations/terraform-provider-github/issues/3548) |
-| The same breakage in another OIDC consumer | Nov 2026 | [vercel/vcr-action#19](https://github.com/vercel/vcr-action/issues/19) |
+The `use_immutable_subject` flag in GitHub's API only records an opt-in. A new repository can show `false` and still emit the immutable format. oidcwhy decides the format from `sub_claim_prefix` or from the creation, rename, or transfer date ([rules SUB-001 to SUB-006](docs/rules.md)).
 
-The historical thumbprint thread ([#357](https://github.com/aws-actions/configure-aws-credentials/issues/357), 105 👍) is no longer applicable: the action README says the thumbprint "is no longer necessary."
+## Example output (planned)
 
-## What it does (MVP)
+> **Planned output.** `oidcwhy explain` is not implemented. This mock-up shows the intended shape, with synthetic names and IDs. It will be replaced with real output once the command exists.
 
-- **`oidcwhy explain`**: given one or more workflows, a trust policy (raw JSON, `aws iam get-role`, or `terraform show -json`), and repo facts (`owner`, `repo`, optional IDs, whether the repo uses the immutable `sub`), predict claims for each job × trigger × environment × ref, evaluate the statements, and return **ALLOW/DENY** with the first failing condition, expected vs actual values, and a minimal policy diff.
-- **`oidcwhy explain --claims`**: diagnose a concrete failure from a decoded payload (for example from [actions-oidc-debugger](https://github.com/github/actions-oidc-debugger)) or a CloudTrail event. A signed JWT is never accepted or stored; if one is passed in, only the payload is decoded and the signature is discarded.
-- Model default `sub`, immutable `sub` (`owner@id/repo@id`), custom templates (`include_claim_keys`, `context`), and `%3A` encoding. Optionally read `GET /repos/{owner}/{repo}/actions/oidc/customization/sub` when a token is provided.
-- Evaluate a documented subset of IAM condition operators (`StringEquals`, `StringLike`, their Not/IgnoreCase variants, `ForAnyValue:`, `ForAllValues:`, `Null`, Deny, multiple principals) and the GitHub condition keys AWS documents for STS.
-- Joint lint of workflow + policy (missing `sub`, `repo:*`, owner wildcards, `ForAllValues:` on Allow, format mismatch against the repo, environment vs `ref` mismatches, undocumented condition keys, duplicate `jsonencode` keys in HCL when HCL is the input).
-- Outputs: human-readable text, JSON, and SARIF. Exit codes: 0 OK, 1 findings, 2 input error.
-- A GitHub Action for pull requests that touch `.github/workflows/**` or `*.tf`, with no AWS credentials.
+```text
+$ oidcwhy explain --workflow .github/workflows/deploy.yml --policy trust-policy.json --repo-facts repo.yaml
 
-## Non-goals
+job deploy  (push, ref refs/heads/main)                              DENY
+  statement  AllowDeploy (Allow)
+  condition  StringEquals token.actions.githubusercontent.com:sub
+  expected   repo:example-org/new-service:ref:refs/heads/main
+  actual     repo:example-org@1001/new-service@3003:ref:refs/heads/main
+  why        new-service was created on 2026-08-03, after 2026-07-15, so GitHub
+             emits the immutable sub [SUB-002]
+  fix        - "repo:example-org/new-service:ref:refs/heads/main"
+             + "repo:example-org@1001/new-service@3003:ref:refs/heads/main"
+```
 
-- Not a replacement for IAM Access Analyzer or a full IAM simulator.
-- No LLM in the verdict. The same input must produce the same output.
-- Does not require AWS or GitHub credentials by default (offline first; API calls are optional and read-only).
-- Does not accept, log, or write a signed JWT to disk.
-- The MVP is GitHub Actions → AWS only. IRSA/EKS, Terraform Cloud, GitLab, CircleCI, and other clouds are later work.
-- Does not copy code from AGPL-licensed [iam-simulate](https://github.com/act-security-labs/iam-simulate) or from unlicensed tools.
+## How it will work
 
-## How it differs from prior art
+```text
+workflow(s) + trust policy + repo facts
+        │
+        ▼
+claim prediction per job × trigger × environment × ref   (sub, aud, job_workflow_ref, ...)
+        │
+        ▼
+evaluator for a documented subset of IAM conditions      (UNKNOWN when unsupported, never ALLOW)
+        │
+        ▼
+report: text, JSON, or SARIF
+```
 
-There are already many trust-policy linters. [Checkov](https://github.com/bridgecrewio/checkov) (Apache-2.0, 9,179 ⭐, checked 26 Nov 2026) and [Prowler](https://github.com/prowler-cloud/prowler) (Apache-2.0, 15,336 ⭐) inspect the policy, not the workflow. [zizmor](https://github.com/zizmorcore/zizmor) (MIT, 7,181 ⭐) and [actionlint](https://github.com/rhysd/actionlint) (MIT, 4,440 ⭐) inspect the workflow, not the AWS trust policy. [actions-oidc-debugger](https://github.com/github/actions-oidc-debugger) prints live claims and does not compare them to a policy. Several 2026 tools lint the policy alone ([oidc-trust-lint](https://github.com/dhivagar29/oidc-trust-lint), [zarvyn-trustcheck](https://github.com/zar4t/zarvyn-trustcheck)).
+- **Offline.** oidcwhy makes no network calls and does not need AWS or GitHub credentials. Today the only command-line inputs are a local repo-facts file (JSON or YAML) and flags. A library loader for decoded claims exists; workflow and trust-policy inputs are planned.
+- **Deterministic.** There is no LLM in the verdict. The same input always gives the same output.
+- **Sourced.** Every rule cites GitHub or AWS documentation in [docs/rules.md](docs/rules.md).
 
-The gap: predict, per job, the `sub` and other claims a workflow will produce — including the immutable format and custom templates — and return an explained ALLOW/DENY against the real trust policy, for the legitimate question "why will it not let me in?" The research did not find a tool that does that.
+Only the first stage, the `sub` predictor, exists today.
 
-## Requirements
+## Installation
 
-**Functional:** the explain command, the claims-override mode, the `sub` model, the IAM subset evaluator, the joint lint rules, text/JSON/SARIF output, and the GitHub Action, as listed above.
+Not available yet. A static binary and a GitHub Action are planned for v0.1.
 
-**Non-functional:**
+Contributors can build from source with Go 1.25 or newer:
 
-- Offline by default; optional APIs are read-only.
-- Deterministic; no LLM in the verdict.
-- Privacy: never print or store a full JWT; `--redact` for sensitive claims (actor, IDs).
-- Under 1 second for a repository with about 50 workflows; a single static binary.
-- Every verdict cites the statement, the condition, and the claim, and links to official documentation.
-- If an operator is unsupported, the result is `UNKNOWN`, never ALLOW.
+```powershell
+git clone https://github.com/p3rformative/oidcwhy.git
+cd oidcwhy
+go test ./...
+go build -o oidcwhy.exe ./cmd/oidcwhy
+```
 
-## Proposed architecture and language
+## Usage
 
-**Language: Go.** It ships as a static binary and as a GitHub Action. The workflow parser in [actionlint](https://github.com/rhysd/actionlint) (MIT) can be reused. Rust is an alternative; Python would overlap Checkov and Prowler.
+### Planned: `oidcwhy explain`
 
-Modules: `ingest` (workflows, policy, live claims, CloudTrail) → `claims` (predictor) → `iameval` (IAM subset) → `explain` and `lint` → `report` (text / JSON / SARIF), plus `action/`.
+```powershell
+# Predict claims for every job and explain ALLOW / DENY against the trust policy.
+.\oidcwhy.exe explain --workflow .github\workflows\deploy.yml --policy trust-policy.json --repo-facts repo.yaml
 
-## Roadmap
+# Diagnose one real failure from decoded claims (JSON or YAML), not from a token.
+.\oidcwhy.exe explain --claims claims.json --policy trust-policy.json
 
-A 3-week MVP, with a fourth week of slack:
+# Machine-readable output.
+.\oidcwhy.exe explain --workflow .github\workflows\deploy.yml --policy trust-policy.json --repo-facts repo.yaml --format sarif
+```
 
-1. Ingest workflows and policy JSON; default and immutable `sub` predictor; `StringEquals` / `StringLike` with Allow and Deny; text `explain`; golden tests from GitHub's docs.
-2. Lint rules; `ForAnyValue`, `ForAllValues`, `IgnoreCase`, `Null`; GitHub condition keys; `terraform show -json`; `--claims`; JSON and SARIF.
-3. GitHub Action; issue corpus as fixtures; optional STS sandbox check; README demos for #1888, #454, and a role with no `sub`.
-4. Custom `include_claim_keys` templates, optional customization API, polish, v0.1.
+The planned exit codes are 0 for OK, 1 for findings, and 2 for an input error.
 
-Afterwards: HCL lint for duplicate `jsonencode` keys, CloudTrail event mode, IRSA/EKS, and other issuers.
+### Works today: `oidcwhy sub`
 
-## Risks
+Describe the repository in a facts file. Every field except `owner` and `repo` is optional. Missing facts make the result `UNKNOWN`, never a guess.
 
-- A signed JWT in logs or artifacts can be replayed while it is still valid. Mitigation: accept only decoded payloads in CI, redact by default, never write tokens to disk.
-- A false ALLOW would be worse than a false DENY. Mitigation: `UNKNOWN` for unsupported operators, and an explicit note that this does not replace IAM Access Analyzer.
-- The Action must not request `id-token: write` or AWS credentials.
-- **The largest product risk is a native fix.** AWS could return the failing condition, or GitHub could show the `sub` for a job. Checkov and Prowler could add immutable-`sub` rules quickly. The durable differentiator is per-job diagnosis against the workflow, not yet another policy lint rule.
+```powershell
+@'
+owner: example-org
+repo: new-service
+owner_id: 1001
+repo_id: 3003
+created_at: "2026-08-03T17:04:00Z"
+'@ | Set-Content repo.yaml
 
-The full source list, test plan, and limits (unverified STS/CloudTrail behavior, no Reddit data, approximate search counts) are in [docs/research.md](docs/research.md).
+.\oidcwhy.exe sub --repo-facts repo.yaml --event push --ref refs/heads/main
+```
 
-## Open questions
+Real output from the current build:
 
-1. Should the MVP stay GitHub Actions → AWS only, or include IRSA (EKS) from the start?
-2. Is Go the right language, or should it match another portfolio project?
-3. Will a sandbox AWS account be available to validate the evaluator against real STS and CloudTrail?
-4. May the Action call the GitHub `customization/sub` API with a read-only token, or must it stay 100% offline?
-5. Is the primary positioning failure diagnosis (developer experience) or security audit? Research recommends diagnosis as the hook, with security as a second value, because the security niche is already crowded.
-6. License for later code: MIT is the license of this repository; Apache-2.0 remains an option for the implementation.
-7. Is `oidcwhy` the final name? No GitHub repository with that exact name was found on 26 Nov 2026. crates.io, npm, and Homebrew were not checked.
+```text
+repo:     example-org/new-service
+context:  event=push ref=refs/heads/main
+format:   immutable [SUB-002] created_at 2026-08-03 is after 2026-07-15
+sub:      repo:example-org@1001/new-service@3003:ref:refs/heads/main
+```
 
-## Resumen
+Add `--environment NAME` for jobs that use an environment, or `--format json` to get JSON. If you choose to, you can build the facts file from the GitHub API with your own read-only `gh` session. oidcwhy itself makes no network calls.
 
-oidcwhy es un CLI (idea, todavía no hay código) que junta el workflow de GitHub Actions y la trust policy de AWS y explica, job por job, por qué `AssumeRoleWithWebIdentity` falla o por qué pasa cuando no debería. El disparador más fuerte es el nuevo formato inmutable del `sub` de julio de 2026. No decodifica el JWT firmado, no usa un LLM y no sustituye a IAM Access Analyzer.
+```powershell
+$r = gh api repos/example-org/new-service | ConvertFrom-Json
+$s = gh api repos/example-org/new-service/actions/oidc/customization/sub | ConvertFrom-Json
+[ordered]@{
+  owner = $r.owner.login; repo = $r.name; owner_id = $r.owner.id; repo_id = $r.id
+  created_at = $r.created_at; use_default = $s.use_default
+  include_claim_keys = $s.include_claim_keys
+  use_immutable_subject = $s.use_immutable_subject; sub_claim_prefix = $s.sub_claim_prefix
+} | ConvertTo-Json | Set-Content repo.json
+```
+
+The API has no rename or transfer date. If the repository was renamed or transferred, add `renamed_at` or `transferred_at` yourself.
+
+## Limits and non-goals
+
+- **Not a replacement for IAM Access Analyzer** or a full IAM simulator. The IAM evaluator is not implemented yet. When it lands, an unsupported operator or key will be `UNKNOWN`, never ALLOW.
+- **No LLM** anywhere in the verdict.
+- **No signed JWTs.** oidcwhy does not accept, verify, or decode compact JWTs. If a file or flag value looks like a JWT, it is rejected with a clear error and is not printed, logged, or written. A valid token can be replayed until it expires. Decoded claims in JSON or YAML can be loaded by the library; workflow and trust-policy inputs are planned.
+- **GitHub Actions → AWS only.** IRSA/EKS, other CI providers, and other clouds are out of scope for the MVP.
+- **Not in the MVP:** CloudTrail events, session tags, forks, and resource control policies.
+- **GitHub Enterprise Server:** immutable subjects and the `pull_request_target` default block do not apply to GHES, and oidcwhy does not model GHES.
+- oidcwhy does not copy or depend on code from AGPL-licensed [iam-simulate](https://github.com/act-security-labs/iam-simulate).
+
+## Prior art
+
+Checked on 1 Dec 2026.
+
+- [Checkov](https://github.com/bridgecrewio/checkov) and [Prowler](https://github.com/prowler-cloud/prowler) lint the trust policy, not the workflow. Checkov's immutable-subject support, [PR #7610](https://github.com/bridgecrewio/checkov/pull/7610), is still open and not merged.
+- [zizmor](https://github.com/zizmorcore/zizmor) and [actionlint](https://github.com/rhysd/actionlint) lint the workflow, not the AWS trust policy.
+- [github/actions-oidc-debugger](https://github.com/github/actions-oidc-debugger) printed live claims without comparing them to a policy. The repository is now archived.
+- [oidc-trust-lint](https://github.com/dhivagar29/oidc-trust-lint) and [zarvyn-trustcheck](https://github.com/zar4t/zarvyn-trustcheck) lint the policy alone. [janus-gate](https://github.com/harshit3355/janus-gate) enumerates the identities a policy admits, without reading workflows.
+
+The gap oidcwhy targets: predict the claims each job will actually send, including the immutable format, and explain ALLOW or DENY against the real trust policy.
+
+## Research
+
+The research behind this project is in [docs/research.md](docs/research.md): sources, the test plan, the roadmap, and the open questions. The rules and their sources are in [docs/rules.md](docs/rules.md).
+
+## License
+
+[MIT](LICENSE).
+
+---
+
+oidcwhy is an independent project. It is not affiliated with, endorsed by, or sponsored by GitHub, Inc., Amazon Web Services, Inc., or the OpenID Foundation. GitHub, AWS, Amazon, and OpenID Connect are trademarks of their respective owners.

@@ -1,0 +1,6 @@
+# Synthetic: custom sub template, not modeled yet.
+owner: example-org
+repo: example-repo
+created_at: "2024-03-01"
+use_default: false
+include_claim_keys: [repository_owner, job_workflow_ref]

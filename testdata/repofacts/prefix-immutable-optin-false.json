@@ -1,0 +1,9 @@
+{
+  "owner": "example-org",
+  "repo": "new-service",
+  "owner_id": 1001,
+  "repo_id": 3003,
+  "use_default": true,
+  "use_immutable_subject": false,
+  "sub_claim_prefix": "repo:example-org@1001/new-service@3003"
+}

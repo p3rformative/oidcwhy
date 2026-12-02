@@ -1,0 +1,7 @@
+# Synthetic: repository created before the 15 Jul 2026 cutoff, no opt-in.
+owner: example-org
+repo: example-repo
+owner_id: 1001
+repo_id: 2002
+created_at: "2024-03-01"
+use_immutable_subject: false
