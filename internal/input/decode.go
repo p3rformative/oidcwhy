@@ -65,6 +65,9 @@ func decodeStrict(data []byte, out any) error {
 		return errors.New("input is empty")
 	}
 	if trimmed[0] == '{' {
+		if _, err := DecodeJSONNoDup(trimmed); errors.Is(err, ErrDuplicateKey) {
+			return err
+		}
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(out); err != nil {
@@ -88,9 +91,11 @@ func decodeLoose(data []byte) (map[string]any, error) {
 	}
 	var out map[string]any
 	if trimmed[0] == '{' {
-		if err := json.Unmarshal(trimmed, &out); err != nil {
-			return nil, fmt.Errorf("invalid JSON: %s", sanitize(err))
+		v, err := DecodeJSONNoDup(trimmed)
+		if err != nil {
+			return nil, err
 		}
+		out, _ = v.(map[string]any)
 		if err := rejectDecoded(out); err != nil {
 			return nil, err
 		}

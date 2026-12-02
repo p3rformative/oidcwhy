@@ -172,7 +172,7 @@ type Result struct {
 
 const assumeAction = "sts:assumerolewithwebidentity"
 
-var githubProviderARN = regexp.MustCompile(`^arn:aws(-[a-z]+)*:iam::[0-9]{12}:oidc-provider/token\.actions\.githubusercontent\.com$`)
+var githubProviderARN = regexp.MustCompile(`^arn:(aws(?:-[a-z]+)*):iam::([0-9]{12}):oidc-provider/token\.actions\.githubusercontent\.com$`)
 
 // Evaluate applies the policy to one AssumeRoleWithWebIdentity request from a
 // GitHub token (EVAL-001..004).
@@ -200,13 +200,13 @@ func Evaluate(p Policy, req Request) Result {
 	switch {
 	case len(denyT) > 0:
 		res.Verdict, res.Rule = Deny, "EVAL-001"
-		res.Reason = "explicit deny: " + list(denyT) + " applies, and an explicit deny overrides any allow"
+		res.Reason = "explicit deny: " + list(denyT) + " " + verb(denyT) + ", and an explicit deny overrides any allow"
 	case len(denyU) > 0 && (len(allowT) > 0 || len(allowU) > 0):
 		res.Verdict, res.Rule = VerdictUnkn, "EVAL-003"
 		res.Reason = "Deny " + list(denyU) + " may apply; whether it does is unknown, so the result cannot be ALLOW"
 	case len(allowT) > 0:
 		res.Verdict, res.Rule = Allow, "EVAL-004"
-		res.Reason = "Allow " + list(allowT) + " applies and no Deny applies (trust policy only)"
+		res.Reason = "Allow " + list(allowT) + " " + verb(allowT) + " and no Deny applies (trust policy only)"
 	case len(allowU) > 0:
 		res.Verdict, res.Rule = VerdictUnkn, "EVAL-003"
 		res.Reason = "no Allow statement surely applies; whether " + list(allowU) + " applies is unknown"
@@ -215,6 +215,13 @@ func Evaluate(p Policy, req Request) Result {
 		res.Reason = "implicit deny: no Allow statement applies"
 	}
 	return res
+}
+
+func verb(idx []int) string {
+	if len(idx) == 1 {
+		return "applies"
+	}
+	return "apply"
 }
 
 func list(idx []int) string {
@@ -234,7 +241,7 @@ func evalStatement(p Policy, s Statement, req Request) StatementResult {
 	if s.Effect != "Allow" && s.Effect != "Deny" {
 		sr.EffectReason = "Effect must be Allow or Deny (case sensitive) [POL-002]"
 	}
-	sr.Principal, sr.PrincipalReason = evalPrincipal(s.Principal)
+	sr.Principal, sr.PrincipalReason = evalPrincipal(p, s)
 	applies = and(applies, sr.Principal)
 	sr.Action, sr.ActionReason = evalAction(s)
 	applies = and(applies, sr.Action)
@@ -258,31 +265,59 @@ func evalStatement(p Policy, s Statement, req Request) StatementResult {
 	return sr
 }
 
-// evalPrincipal implements POL-003.
-func evalPrincipal(p Principal) (Tri, string) {
+// evalPrincipal implements POL-003 and POL-007.
+func evalPrincipal(pol Policy, s Statement) (Tri, string) {
+	p := s.Principal
 	switch {
 	case !p.Present:
 		return Unknown, "no Principal element [POL-003]"
 	case p.Bad:
 		return Unknown, "Principal has a value that is not a string [POL-003]"
 	case p.Star:
-		return Unknown, "Principal \"*\" is not evaluated [POL-003]"
+		return Unknown, "a \"*\" principal is not evaluated [POL-003]"
 	}
-	result := False
-	reason := "no Federated principal for the GitHub OIDC provider [POL-003]"
+	result, reason := False, "no Federated principal for the GitHub OIDC provider [POL-003]"
 	for _, f := range p.Federated {
+		m := githubProviderARN.FindStringSubmatch(f)
 		switch {
-		case githubProviderARN.MatchString(f):
-			return True, "Federated GitHub OIDC provider; the account in the ARN is not checked offline [POL-003]"
+		case m != nil:
+			r, why := sameAccount(pol.RoleARN, m[1], m[2])
+			if r == True {
+				return True, why
+			}
+			result, reason = or(result, r), why
 		case strings.Contains(f, ":oidc-provider/"+Provider+"/"):
-			result = or(result, Unknown)
-			reason = "Federated provider with a custom GitHub issuer path is not modeled [POL-003]"
+			result, reason = or(result, Unknown), "Federated provider with a custom GitHub issuer path is not modeled [POL-003]"
 		case strings.EqualFold(f, Provider):
-			result = or(result, Unknown)
-			reason = "Federated value is the provider host, not its ARN [POL-003]"
+			result, reason = or(result, Unknown), "Federated value is the provider host, not its ARN [POL-003]"
 		}
 	}
+	if result == False && s.Effect != "Allow" {
+		// In a Deny (or an unrecognized Effect), a principal oidcwhy does not
+		// model might still cover the request, so it cannot rule the statement out.
+		return Unknown, "principal not modeled; in a Deny it cannot be ruled out [POL-003]"
+	}
 	return result, reason
+}
+
+var roleAccount = regexp.MustCompile(`^arn:(aws(?:-[a-z]+)*):iam::([0-9]{12}):role/`)
+
+// sameAccount implements POL-007: the provider ARN must be in the role's
+// partition and account. Without the role ARN the account cannot be checked.
+func sameAccount(roleARN, partition, account string) (Tri, string) {
+	if roleARN == "" {
+		return Unknown, "the role's account is unknown, so the provider ARN's account (" + account +
+			") cannot be checked; pass get-role output (Role.Arn) or --role-arn [POL-007]"
+	}
+	m := roleAccount.FindStringSubmatch(roleARN)
+	if m == nil {
+		return Unknown, "the role ARN cannot be read [POL-007]"
+	}
+	if m[1] != partition || m[2] != account {
+		return Unknown, "the provider ARN is in account " + account + " (" + partition + "), the role in account " +
+			m[2] + " (" + m[1] + "); the docs do not say how STS treats that [POL-007]"
+	}
+	return True, "Federated GitHub OIDC provider in the role's account [POL-003 POL-007]"
 }
 
 // evalAction implements POL-004.
@@ -592,4 +627,44 @@ func Compare(p Policy, operator string, policyVals []string, v string) Tri {
 		return Unknown
 	}
 	return base(p, op, policyVals, v)
+}
+
+// Cost is an upper bound on the comparison steps Evaluate performs for req:
+// for every condition, the sum over policy values and claim values of
+// (len(policy value)+1) × (len(claim value)+1), which bounds glob matching,
+// plus the same for actions. It saturates at limit+1, so it cannot overflow
+// (EXP-003). It reads only lengths.
+func (p Policy) Cost(req Request, limit int) int {
+	cost := 0
+	add := func(a, b int) bool {
+		if a > 0 && b > (limit-cost)/a {
+			cost = limit + 1
+			return false
+		}
+		cost += a * b
+		return true
+	}
+	for _, s := range p.Statements {
+		for _, a := range s.Actions {
+			if !add(len(a)+1, len(assumeAction)+1) {
+				return cost
+			}
+		}
+		for _, c := range s.Conditions {
+			pl := 0
+			for _, v := range c.Values {
+				pl += len(v) + 1
+			}
+			vl := 1
+			if name, _, ok := githubKey(c.Key); ok {
+				for _, v := range req.Key(name).Values {
+					vl += len(v) + 1
+				}
+			}
+			if !add(pl+1, vl) {
+				return cost
+			}
+		}
+	}
+	return cost
 }

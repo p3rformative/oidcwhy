@@ -18,7 +18,7 @@ What exists today:
 - Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (JSON) that reject any JWT.
 - Tests built on synthetic fixtures and on the examples in GitHub's documentation.
 
-Attribution for quoted GitHub Docs wording and examples: see [docs/rules.md](docs/rules.md#attribution).
+Attribution for quoted GitHub Docs and AWS documentation wording: see [docs/rules.md](docs/rules.md#attribution).
 
 Lint rules, JSON and SARIF reports for `explain`, and the GitHub Action are planned. Everything below labeled *planned* does not run yet.
 
@@ -40,7 +40,7 @@ The `use_immutable_subject` flag in GitHub's API only records an opt-in. A new r
 Real output from the current build, with the synthetic fixtures in `testdata/`. The repository was created on 2026-08-03, so GitHub sends the immutable `sub`, and a trust policy written in the legacy format denies the job:
 
 ```text
-$ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.yml --policy testdata/policies/legacy-sub.json --repo-facts testdata/repofacts/new-service-full.yaml
+$ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.yml --policy testdata/policies/legacy-sub.json --role-arn arn:aws:iam::123456789012:role/example-deploy --repo-facts testdata/repofacts/new-service-full.yaml
 
 testdata/workflows/readme/.github/workflows/deploy.yml  job deploy  event push  ref refs/heads/main  environment production
   id-token   write [PERM-001]
@@ -98,18 +98,18 @@ go build -o oidcwhy.exe ./cmd/oidcwhy
 
 ```powershell
 # Predict claims for every job and check them against the trust policy.
-.\oidcwhy.exe explain --workflow .github\workflows\deploy.yml --policy trust-policy.json --repo-facts repo.yaml
+.\oidcwhy.exe explain --workflow .github\workflows\deploy.yml --policy trust-policy.json --role-arn arn:aws:iam::123456789012:role/example-deploy --repo-facts repo.yaml
 
 # Diagnose one real failure from decoded claims (JSON or YAML), not from a token.
-.\oidcwhy.exe explain --claims claims.json --policy trust-policy.json
+.\oidcwhy.exe explain --claims claims.json --policy trust-policy.json --role-arn arn:aws:iam::123456789012:role/example-deploy
 ```
 
-`--policy` takes the trust policy document, or the output of `aws iam get-role`. `explain` accepts the same `--called` and `--ref` flags as `claims`. Jobs with `id-token: none`, and jobs without an `aws-actions/configure-aws-credentials` step, are listed as skipped. Exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 for an input error.
+`--policy` takes the trust policy document, or the output of `aws iam get-role`. If `AssumeRolePolicyDocument` arrives as a string (for example URL-encoded JSON) instead of a JSON object, oidcwhy rejects the file with exit 2; decode it and pass the policy document itself. The provider ARN must be in the role's account, so pass the role's ARN with `--role-arn`, or use the get-role output, which carries it in `Role.Arn`; without it the principal is UNKNOWN, so the verdict cannot be ALLOW. `explain` accepts the same `--called` and `--ref` flags as `claims`. Jobs with `id-token: none`, and jobs without an `aws-actions/configure-aws-credentials` step, are listed as skipped. Exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 for an input error.
 
 Real output for decoded claims from a pull request, against a policy that allows the repository but denies pull requests (synthetic fixtures):
 
 ```text
-$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/policies/immutable-any-ref.json
+$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/policies/immutable-any-ref.json --role-arn arn:aws:iam::123456789012:role/example-deploy
 
 decoded claims
   verdict    DENY [EVAL-001] explicit deny: statement #2 applies, and an explicit deny overrides any allow

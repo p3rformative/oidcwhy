@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -20,6 +20,9 @@ import (
 type Policy struct {
 	Version    string      `json:"version,omitempty"`
 	Statements []Statement `json:"statements"`
+	// RoleARN is the ARN of the role the policy belongs to, from get-role
+	// output (Role.Arn) or --role-arn. Empty when not known (POL-007).
+	RoleARN string `json:"role_arn,omitempty"`
 }
 
 // Statement is one policy statement, normalized. Elements oidcwhy does not
@@ -38,8 +41,11 @@ type Statement struct {
 
 // Principal is the Principal element.
 type Principal struct {
-	Present   bool     `json:"present"`
-	Star      bool     `json:"star,omitempty"`      // "Principal": "*"
+	Present bool `json:"present"`
+	// Star is true for "Principal": "*" and for "*" as the value of any
+	// principal type ({"AWS": "*"}, {"Federated": "*"}, ...). AWS documents
+	// "*" and {"AWS": "*"} as equivalent (POL-003).
+	Star      bool     `json:"star,omitempty"`
 	Federated []string `json:"federated,omitempty"` // Federated values
 	Other     []string `json:"other,omitempty"`     // other principal types present (AWS, Service, ...)
 	Bad       bool     `json:"bad,omitempty"`       // a value is not a string or list of strings
@@ -57,7 +63,6 @@ type Condition struct {
 // Limits on the policy document (design limits, EXP-003).
 const (
 	MaxStatements = 500
-	maxDepth      = 32
 )
 
 // ParsePolicy parses a trust policy: the policy document itself, or the
@@ -81,8 +86,16 @@ func ParsePolicy(data []byte) (Policy, error) {
 	if !ok {
 		return Policy{}, errors.New("policy must be a JSON object")
 	}
+	roleARN := ""
 	if role, ok := doc["Role"].(map[string]any); ok && len(doc) == 1 {
 		doc = role
+		if raw, has := role["Arn"]; has {
+			a, ok := raw.(string)
+			if !ok || !roleARNPattern.MatchString(a) {
+				return Policy{}, errors.New("Role.Arn is not an IAM role ARN")
+			}
+			roleARN = a
+		}
 	}
 	if inner, ok := doc["AssumeRolePolicyDocument"]; ok {
 		switch x := inner.(type) {
@@ -94,8 +107,18 @@ func ParsePolicy(data []byte) (Policy, error) {
 			return Policy{}, errors.New("AssumeRolePolicyDocument must be a JSON object")
 		}
 	}
-	return parseDocument(doc)
+	p, err := parseDocument(doc)
+	p.RoleARN = roleARN
+	return p, err
 }
+
+var roleARNPattern = regexp.MustCompile(`^arn:aws(-[a-z]+)*:iam::[0-9]{12}:role/[^\s]+$`)
+
+// ValidRoleARN reports whether s looks like an IAM role ARN.
+func ValidRoleARN(s string) bool { return roleARNPattern.MatchString(s) }
+
+// supportedVersions are the Version values IAM documents (POL-001).
+var supportedVersions = map[string]bool{"2012-10-17": true, "2008-10-17": true}
 
 func parseDocument(doc map[string]any) (Policy, error) {
 	var p Policy
@@ -110,6 +133,9 @@ func parseDocument(doc map[string]any) (Policy, error) {
 		s, ok := raw.(string)
 		if !ok {
 			return Policy{}, errors.New("policy Version must be a string")
+		}
+		if !supportedVersions[s] {
+			return Policy{}, errors.New("policy Version must be 2012-10-17 or 2008-10-17")
 		}
 		p.Version = s
 	}
@@ -130,12 +156,21 @@ func parseDocument(doc map[string]any) (Policy, error) {
 	if len(stmts) > MaxStatements {
 		return Policy{}, fmt.Errorf("policy has more than %d statements", MaxStatements)
 	}
+	sids := map[string]bool{}
 	for i, raw := range stmts {
 		m, ok := raw.(map[string]any)
 		if !ok {
 			return Policy{}, fmt.Errorf("policy statement #%d is not an object", i+1)
 		}
-		p.Statements = append(p.Statements, parseStatement(i+1, m))
+		st := parseStatement(i+1, m)
+		if st.Sid != "" {
+			if sids[st.Sid] {
+				// IAM: "the Sid value must be unique within a JSON policy" (POL-001).
+				return Policy{}, fmt.Errorf("policy statement #%d repeats a Sid; IAM requires unique Sid values", i+1)
+			}
+			sids[st.Sid] = true
+		}
+		p.Statements = append(p.Statements, st)
 	}
 	return p, nil
 }
@@ -186,6 +221,11 @@ func parsePrincipal(v any) Principal {
 		for _, k := range sortedKeys(x) {
 			vals, bad := stringOrList(x[k])
 			p.Bad = p.Bad || bad
+			for _, v := range vals {
+				if v == "*" {
+					p.Star = true
+				}
+			}
 			if k == "Federated" {
 				p.Federated = append(p.Federated, vals...)
 			} else {
@@ -209,7 +249,12 @@ func parseConditions(v any) ([]Condition, bool) {
 		if !ok {
 			return nil, false
 		}
-		seen := map[string]bool{}
+		// Key names are case-insensitive; two spellings of one key in one
+		// operator is not a documented form, so every spelling is marked.
+		spellings := map[string]int{}
+		for key := range kv {
+			spellings[strings.ToLower(key)]++
+		}
 		for _, key := range sortedKeys(kv) {
 			c := Condition{Operator: op, Key: key}
 			vals, bad := stringOrList(kv[key])
@@ -221,13 +266,9 @@ func parseConditions(v any) ([]Condition, bool) {
 			default:
 				c.Values = vals
 			}
-			folded := strings.ToLower(key)
-			if seen[folded] {
-				// Key names are case-insensitive; two spellings of one key in one
-				// operator is not a documented form.
-				c.Problem = "the same key appears twice in this operator with different case"
+			if spellings[strings.ToLower(key)] > 1 {
+				c.Problem = "the same key appears more than once in this operator with different case"
 			}
-			seen[folded] = true
 			out = append(out, c)
 		}
 	}
@@ -262,8 +303,8 @@ func sortedKeys(m map[string]any) []string {
 	return keys
 }
 
-// decodeJSON decodes one JSON value and rejects duplicate object keys: how
-// IAM treats a duplicate key is not documented, so oidcwhy refuses to guess.
+// decodeJSON decodes the policy JSON and rejects duplicate keys: how IAM
+// treats a duplicate key is not documented, so oidcwhy refuses to guess.
 func decodeJSON(data []byte) (any, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
@@ -272,74 +313,12 @@ func decodeJSON(data []byte) (any, error) {
 	if trimmed[0] != '{' {
 		return nil, errors.New("policy must be JSON (IAM policies are JSON documents)")
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	v, err := decodeValue(dec, 0)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, errors.New("invalid policy JSON: extra data after the document")
+	v, err := input.DecodeJSONNoDup(trimmed)
+	switch {
+	case errors.Is(err, input.ErrDuplicateKey):
+		return nil, errors.New("policy JSON has a duplicate key; IAM's handling of duplicate keys is not documented")
+	case err != nil:
+		return nil, fmt.Errorf("invalid policy: %v", err)
 	}
 	return v, nil
-}
-
-var errPolicyJSON = errors.New("invalid policy JSON")
-
-func decodeValue(dec *json.Decoder, depth int) (any, error) {
-	if depth > maxDepth {
-		return nil, errors.New("policy JSON is nested too deeply")
-	}
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, errPolicyJSON
-	}
-	switch t := tok.(type) {
-	case json.Delim:
-		switch t {
-		case '{':
-			m := map[string]any{}
-			for dec.More() {
-				kt, err := dec.Token()
-				if err != nil {
-					return nil, errPolicyJSON
-				}
-				k, ok := kt.(string)
-				if !ok {
-					return nil, errPolicyJSON
-				}
-				if _, dup := m[k]; dup {
-					return nil, errors.New("policy JSON has a duplicate key; IAM's handling of duplicate keys is not documented")
-				}
-				v, err := decodeValue(dec, depth+1)
-				if err != nil {
-					return nil, err
-				}
-				m[k] = v
-			}
-			if _, err := dec.Token(); err != nil {
-				return nil, errPolicyJSON
-			}
-			return m, nil
-		case '[':
-			var a []any
-			for dec.More() {
-				v, err := decodeValue(dec, depth+1)
-				if err != nil {
-					return nil, err
-				}
-				a = append(a, v)
-			}
-			if _, err := dec.Token(); err != nil {
-				return nil, errPolicyJSON
-			}
-			if a == nil {
-				a = []any{}
-			}
-			return a, nil
-		}
-		return nil, errPolicyJSON
-	default:
-		return t, nil
-	}
 }

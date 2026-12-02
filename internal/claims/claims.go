@@ -52,6 +52,9 @@ type Context struct {
 	IDToken     workflow.IDToken `json:"id_token"`
 	IDTokenRule string           `json:"id_token_rule"`
 	AWSStep     bool             `json:"configure_aws_credentials_step"`
+	// UsesInvalid is true when the job's uses is null, empty or not a string
+	// (WF-001): it calls something that cannot be identified.
+	UsesInvalid bool             `json:"uses_invalid,omitempty"`
 	Claims      map[string]Value `json:"claims"`
 	Notes       []string         `json:"notes,omitempty"`
 }
@@ -231,7 +234,7 @@ func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc 
 	if j.UsesInvalid {
 		c := build(f, w, t, rc, envState{unknown: true, note: "uses is null, empty or not a string"}, nil,
 			Value{Status: Unknown, Rules: []string{"WF-001"}, Notes: []string{"uses is null, empty or not a string"}})
-		c.Job = j.ID
+		c.Job, c.UsesInvalid = j.ID, true
 		c.IDToken, c.IDTokenRule = callerGrant(w, j)
 		c.Notes = appendNote(c.Notes, "uses is null, empty or not a string; the called workflow cannot be identified")
 		finish(&c)

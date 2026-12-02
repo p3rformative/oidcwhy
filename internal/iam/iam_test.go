@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math/rand"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -45,8 +46,18 @@ func mustParse(t *testing.T, doc string) Policy {
 	if err != nil {
 		t.Fatalf("parse: %v\n%s", err, doc)
 	}
+	if p.RoleARN == "" {
+		// The role lives in the provider's partition and account, as in a
+		// normal single-account setup (POL-007).
+		p.RoleARN = "arn:aws:iam::123456789012:role/example-deploy"
+		if m := providerInDoc.FindStringSubmatch(doc); m != nil {
+			p.RoleARN = "arn:" + m[1] + ":iam::" + m[2] + ":role/example-deploy"
+		}
+	}
 	return p
 }
+
+var providerInDoc = regexp.MustCompile(`arn:(aws[a-z-]*):iam::([0-9]{12}):oidc-provider/`)
 
 // stmt builds one GitHub statement with the given effect and condition block.
 func stmt(effect, cond string) string {
@@ -232,6 +243,22 @@ func TestUnsupportedIsNeverAllow(t *testing.T) {
 		{"lowercase effect", `{"Version":"2012-10-17","Statement":{"Effect":"allow","Principal":{"Federated":"` + ghARN + `"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":` + okCond + `}}`},
 		{"unrecognized effect next to allow", doc(stmt("Allow", okCond), stmt("deny", okCond))},
 		{"long value", doc(stmt("Allow", `{"StringLike":{"token.actions.githubusercontent.com:sub":"`+strings.Repeat("*", MaxCompareLen+1)+`"}}`))},
+		// Review round 1, F1: a Deny whose principal is "*" or not modeled
+		// cannot be ruled out, and {"Federated":"*"} in an Allow is not a
+		// GitHub provider ARN.
+		{"Deny AWS star", doc(stmt("Allow", okCond), denyWith(`{"AWS":"*"}`))},
+		{"Deny Federated star", doc(stmt("Allow", okCond), denyWith(`{"Federated":"*"}`))},
+		{"Deny bare star", doc(stmt("Allow", okCond), denyWith(`"*"`))},
+		{"Deny AWS account", doc(stmt("Allow", okCond), denyWith(`{"AWS":"arn:aws:iam::123456789012:root"}`))},
+		{"Deny Service", doc(stmt("Allow", okCond), denyWith(`{"Service":"sts.amazonaws.com"}`))},
+		{"Deny other provider", doc(stmt("Allow", okCond), denyWith(`{"Federated":"arn:aws:iam::123456789012:oidc-provider/example.com"}`))},
+		{"Deny CanonicalUser", doc(stmt("Allow", okCond), denyWith(`{"CanonicalUser":"0123abcd"}`))},
+		{"Allow Federated star", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"*"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":` + okCond + `}}`},
+		{"Allow Federated star in list", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":["arn:aws:iam::123456789012:oidc-provider/example.com","*"]},"Action":"sts:AssumeRoleWithWebIdentity","Condition":` + okCond + `}}`},
+		// Review round 1, F2: every spelling of a repeated key is marked, so
+		// the order of the spellings cannot hide a Deny.
+		{"Deny key twice, upper case first", doc(stmt("Allow", okCond), stmt("Deny", `{"StringEquals":{"TOKEN.actions.githubusercontent.com:sub":"zzz","token.actions.githubusercontent.com:sub":"repo:example-org/example-repo:ref:refs/heads/main"}}`))},
+		{"Deny key twice, lower case first", doc(stmt("Allow", okCond), stmt("Deny", `{"StringEquals":{"token.actions.githubusercontent.com:sub":"zzz","TOKEN.actions.githubusercontent.com:sub":"repo:example-org/example-repo:ref:refs/heads/main"}}`))},
 	}
 	withAMR := mapReq{"amr": "authenticated"}
 	for k, v := range baseReq {
@@ -254,6 +281,85 @@ func TestUnsupportedIsNeverAllow(t *testing.T) {
 
 // Soundness: a verdict reached with unknown claim values must hold for every
 // concrete value those claims could take. Randomized with a fixed seed.
+// denyWith is a Deny statement with the given principal and no condition.
+func denyWith(principal string) string {
+	return `{"Effect":"Deny","Principal":` + principal + `,"Action":"sts:AssumeRoleWithWebIdentity"}`
+}
+
+// Review round 1, F3: the provider ARN must be in the role's account.
+func TestProviderAccount(t *testing.T) {
+	other := strings.Replace(ghARN, "123456789012", "999999999999", 1)
+	pol := `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"` + other +
+		`"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":` + okCond + `}}`
+	getRole := func(roleARN string) Policy {
+		t.Helper()
+		p, err := ParsePolicy([]byte(`{"Role":{"Arn":"` + roleARN + `","AssumeRolePolicyDocument":` + pol + `}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cases := []struct {
+		name string
+		p    Policy
+		want Verdict
+	}{
+		{"other account", getRole("arn:aws:iam::123456789012:role/example-deploy"), VerdictUnkn},
+		{"same account", getRole("arn:aws:iam::999999999999:role/example-deploy"), Allow},
+		{"other partition", getRole("arn:aws-us-gov:iam::999999999999:role/example-deploy"), VerdictUnkn},
+	}
+	plain, err := ParsePolicy([]byte(pol))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases = append(cases, struct {
+		name string
+		p    Policy
+		want Verdict
+	}{"no role ARN", plain, VerdictUnkn})
+	for _, c := range cases {
+		r := Evaluate(c.p, baseReq)
+		if r.Verdict != c.want {
+			t.Errorf("%s: got %s, want %s (%s)", c.name, r.Verdict, c.want, r.Reason)
+		}
+		if c.want == VerdictUnkn && !strings.Contains(r.Statements[0].PrincipalReason, "POL-007") {
+			t.Errorf("%s: reason does not cite POL-007: %s", c.name, r.Statements[0].PrincipalReason)
+		}
+	}
+	// In a Deny, an unchecked account cannot rule the Deny out.
+	p := mustParse(t, doc(stmt("Allow", okCond), denyWith(`{"Federated":"`+other+`"}`)))
+	if v := Evaluate(p, baseReq).Verdict; v != VerdictUnkn {
+		t.Errorf("Deny with provider in another account: %s", v)
+	}
+	if _, err := ParsePolicy([]byte(`{"Role":{"Arn":"arn:aws:iam::123456789012:user/x","AssumeRolePolicyDocument":` + pol + `}}`)); err == nil {
+		t.Error("Role.Arn that is not a role ARN accepted")
+	}
+}
+
+// Review round 1, lows 3 and 4: Version and Sid.
+func TestVersionAndSid(t *testing.T) {
+	for _, v := range []string{`"2012-10-17"`, `"2008-10-17"`} {
+		if _, err := ParsePolicy([]byte(`{"Version":` + v + `,"Statement":[` + stmt("Allow", okCond) + `]}`)); err != nil {
+			t.Errorf("Version %s: %v", v, err)
+		}
+	}
+	if _, err := ParsePolicy([]byte(`{"Statement":[` + stmt("Allow", okCond) + `]}`)); err != nil {
+		t.Errorf("no Version: %v", err)
+	}
+	for _, v := range []string{`"2099-01-01"`, `""`, `"2012-10-17 "`, `20121017`, `null`} {
+		if _, err := ParsePolicy([]byte(`{"Version":` + v + `,"Statement":[` + stmt("Allow", okCond) + `]}`)); err == nil {
+			t.Errorf("Version %s accepted", v)
+		}
+	}
+	withSid := func(sid string) string { return strings.Replace(stmt("Allow", okCond), `{`, `{"Sid":"`+sid+`",`, 1) }
+	if _, err := ParsePolicy([]byte(doc(withSid("A"), withSid("B")))); err != nil {
+		t.Errorf("distinct Sids: %v", err)
+	}
+	if _, err := ParsePolicy([]byte(doc(withSid("A"), withSid("A")))); err == nil || !strings.Contains(err.Error(), "Sid") {
+		t.Errorf("repeated Sid: %v", err)
+	}
+}
+
 func TestUnknownIsSound(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	ops := []string{"StringEquals", "StringNotEquals", "StringLike", "StringNotLike", "StringEqualsIgnoreCase",

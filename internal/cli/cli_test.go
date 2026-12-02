@@ -337,15 +337,15 @@ func TestReadmeExplainOutputMatches(t *testing.T) {
 		code  int
 	}{
 		{
-			"$ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.yml --policy testdata/policies/legacy-sub.json --repo-facts testdata/repofacts/new-service-full.yaml",
+			"$ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.yml --policy testdata/policies/legacy-sub.json --role-arn arn:aws:iam::123456789012:role/example-deploy --repo-facts testdata/repofacts/new-service-full.yaml",
 			[]string{"explain", "--workflow", filepath.Join(root, "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml"),
-				"--policy", filepath.Join(root, "testdata", "policies", "legacy-sub.json"), "--repo-facts", fixture("new-service-full.yaml")},
+				"--policy", filepath.Join(root, "testdata", "policies", "legacy-sub.json"), "--role-arn", roleARN, "--repo-facts", fixture("new-service-full.yaml")},
 			1,
 		},
 		{
-			"$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/policies/immutable-any-ref.json",
+			"$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/policies/immutable-any-ref.json --role-arn arn:aws:iam::123456789012:role/example-deploy",
 			[]string{"explain", "--claims", filepath.Join(root, "testdata", "claims", "pull-request.json"),
-				"--policy", filepath.Join(root, "testdata", "policies", "immutable-any-ref.json")},
+				"--policy", filepath.Join(root, "testdata", "policies", "immutable-any-ref.json"), "--role-arn", roleARN},
 			1,
 		},
 	}
@@ -362,13 +362,16 @@ func TestReadmeExplainOutputMatches(t *testing.T) {
 	}
 }
 
+// roleARN is the synthetic role the policy fixtures belong to (POL-007).
+const roleARN = "arn:aws:iam::123456789012:role/example-deploy"
+
 func policyFixture(name string) string {
 	return filepath.Join("..", "..", "testdata", "policies", name)
 }
 
 func TestExplainCommand(t *testing.T) {
 	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
-	code, out, errs := run("explain", "--workflow", wf, "--policy", policyFixture("immutable-any-ref.json"), "--repo-facts", fixture("new-service-full.yaml"))
+	code, out, errs := run("explain", "--workflow", wf, "--policy", policyFixture("immutable-any-ref.json"), "--role-arn", roleARN, "--repo-facts", fixture("new-service-full.yaml"))
 	if code != 1 || errs != "" {
 		t.Fatalf("exit %d stderr %q", code, errs)
 	}
@@ -380,11 +383,11 @@ func TestExplainCommand(t *testing.T) {
 	// All ALLOW: exit 0.
 	allow := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}}}`)
 	readme := filepath.Join("..", "..", "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml")
-	if code, out, errs := run("explain", "--workflow", readme, "--policy", allow, "--repo-facts", fixture("new-service-full.yaml")); code != 0 || !strings.Contains(out, "1 ALLOW") {
+	if code, out, errs := run("explain", "--workflow", readme, "--policy", allow, "--role-arn", roleARN, "--repo-facts", fixture("new-service-full.yaml")); code != 0 || !strings.Contains(out, "1 ALLOW") {
 		t.Errorf("all allow: exit %d\n%s%s", code, out, errs)
 	}
 	// get-role output is accepted.
-	getRole := writeTemp(t, "role.json", `{"Role":{"AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}}}}}`)
+	getRole := writeTemp(t, "role.json", `{"Role":{"Arn":"arn:aws:iam::123456789012:role/example-deploy","AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}}}}}`)
 	if code, _, errs := run("explain", "--claims", filepath.Join("..", "..", "testdata", "claims", "decoded.json"), "--policy", getRole); code != 0 {
 		t.Errorf("get-role: exit %d %q", code, errs)
 	}
@@ -415,6 +418,9 @@ func TestExplainInputErrors(t *testing.T) {
 		"bad called":         {"explain", "--policy", pol, "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--called", "nofile"},
 		"duplicate key":      {"explain", "--policy", writeTemp(t, "d.json", `{"Statement":[],"Statement":[]}`), "--claims", claimsFile},
 		"claims without sub": {"explain", "--policy", pol, "--claims", writeTemp(t, "c.json", `{"aud":"sts.amazonaws.com"}`)},
+		"claims dup key":     {"explain", "--policy", pol, "--claims", writeTemp(t, "c2.json", `{"sub":"repo:example-org/r:ref:refs/heads/main","sub":"x"}`)},
+		"bad role ARN":       {"explain", "--policy", pol, "--role-arn", "arn:aws:iam::123456789012:user/x", "--claims", claimsFile},
+		"role ARN conflict":  {"explain", "--policy", writeTemp(t, "r.json", `{"Role":{"Arn":"arn:aws:iam::123456789012:role/a","AssumeRolePolicyDocument":{"Statement":{"Effect":"Allow"}}}}`), "--role-arn", "arn:aws:iam::123456789012:role/b", "--claims", claimsFile},
 	}
 	for name, args := range cases {
 		code, out, errs := run(args...)
@@ -490,12 +496,105 @@ func TestExplainWorkLimit(t *testing.T) {
 
 func TestHelpText(t *testing.T) {
 	_, out, _ := run("help")
-	for _, want := range []string{"documented subset of the OIDC claims", "at most 10,000 contexts", "explain --policy FILE --claims FILE", "never a token"} {
+	for _, want := range []string{"documented subset of the OIDC claims", "at most 10,000 contexts", "explain --policy FILE [--role-arn ARN] --claims FILE", "--role-arn", "never a token"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help is missing %q", want)
 		}
 	}
 	if strings.Contains(out, "Planned, not in this build: \"oidcwhy explain\"") {
 		t.Error("help still says explain is planned")
+	}
+}
+
+// Review round 1, F3: the provider ARN's account is checked against the role.
+func TestExplainProviderAccount(t *testing.T) {
+	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	pol := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::999999999999:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}}}`)
+	for _, c := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"other account", []string{"--role-arn", roleARN}, 1, "999999999999"},
+		{"no role ARN", nil, 1, "--role-arn [POL-007]"},
+		{"same account", []string{"--role-arn", "arn:aws:iam::999999999999:role/example-deploy"}, 0, "ALLOW [EVAL-004]"},
+	} {
+		code, out, errs := run(append([]string{"explain", "--claims", claimsFile, "--policy", pol}, c.args...)...)
+		if code != c.code || !strings.Contains(out, c.want) {
+			t.Errorf("%s: exit %d %q\n%s", c.name, code, errs, out)
+		}
+	}
+}
+
+// Review round 1, F4: long patterns against long values are refused before
+// any evaluation, with a generic message, for --workflow and --claims.
+func TestExplainCompareBudget(t *testing.T) {
+	vals := make([]string, 50)
+	for i := range vals {
+		vals[i] = fmt.Sprintf(`"*%sb%02d"`, strings.Repeat("a", 1020), i)
+	}
+	pol := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":[`+strings.Join(vals, ",")+`]}}}}`)
+	long := "secret" + strings.Repeat("a", 2000)
+	claimsFile := writeTemp(t, "c.json", `{"sub":"repo:example-org/r:ref:refs/heads/`+long+`"}`)
+	var b strings.Builder
+	fmt.Fprintf(&b, "on:\n  push:\n    branches: [%s]\npermissions: {id-token: write}\njobs:\n", long)
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&b, "  j%d:\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v6\n", i)
+	}
+	wf := writeTemp(t, "w.yml", b.String())
+	for name, args := range map[string][]string{
+		"claims":   {"explain", "--claims", claimsFile, "--policy", pol, "--role-arn", roleARN},
+		"workflow": {"explain", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--policy", pol, "--role-arn", roleARN},
+	} {
+		start := time.Now()
+		code, out, errs := run(args...)
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+		if code != 2 || out != "" || !strings.Contains(errs, "too long to compare") ||
+			strings.Contains(errs, "secret") || strings.Contains(errs, "aaaa") {
+			t.Errorf("%s: exit %d stdout %d bytes stderr %q", name, code, len(out), errs)
+		}
+	}
+}
+
+// Review round 1, F4: output over the cap is not printed at all.
+func TestOutputCap(t *testing.T) {
+	defer func(n int) { maxOutput = n }(maxOutput)
+	maxOutput = 200
+	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	for name, args := range map[string][]string{
+		"claims":  {"claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml")},
+		"json":    {"claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--format", "json"},
+		"explain": {"explain", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--policy", policyFixture("legacy-sub.json"), "--role-arn", roleARN},
+	} {
+		code, out, errs := run(args...)
+		if code != 2 || out != "" || !strings.Contains(errs, "larger than 16 MiB") {
+			t.Errorf("%s: exit %d stdout %d bytes stderr %q", name, code, len(out), errs)
+		}
+	}
+	if code, _, _ := run("help"); code != 0 {
+		t.Error("help is not capped")
+	}
+}
+
+// Review round 1, low 1: a job whose uses is null or {} is UNKNOWN, not skipped.
+func TestExplainInvalidUses(t *testing.T) {
+	for _, uses := range []string{"null", "{}", "''"} {
+		wf := writeTemp(t, "w.yml", "on: push\npermissions: {id-token: write}\njobs:\n  call:\n    uses: "+uses+"\n")
+		code, out, errs := run("explain", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--policy", policyFixture("legacy-sub.json"), "--role-arn", roleARN)
+		if code != 1 || !strings.Contains(out, "0 ALLOW, 0 DENY, 1 UNKNOWN, 0 skipped") {
+			t.Errorf("uses %s: exit %d %q\n%s", uses, code, errs, out)
+		}
+	}
+}
+
+// Review round 1, low 5: a repository named new-service is not a token.
+func TestUsesWithEwIsNotAToken(t *testing.T) {
+	wf := writeTemp(t, "w.yml", "on: push\njobs:\n  call:\n    uses: example-org/new-service/.github/workflows/deploy.yml@main\n    permissions: {id-token: write}\n")
+	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"))
+	if code != 0 || !strings.Contains(out, "example-org/new-service/.github/workflows/deploy.yml@main") {
+		t.Errorf("exit %d %q", code, errs)
 	}
 }

@@ -13,11 +13,24 @@ import (
 	"regexp"
 )
 
-// jwtLike matches a compact JWS or JWE. The header is base64 of a JSON object,
-// so it starts with "ey" ({") or "ew" ({ followed by whitespace). The segments
-// accept base64url and standard base64 characters and '=' padding. Later
-// segments may be empty (unsigned JWS, or JWE with an empty encrypted key).
-var jwtLike = regexp.MustCompile(`e[yw][A-Za-z0-9_+/=-]{8,}\.[A-Za-z0-9_+/=-]*\.[A-Za-z0-9_+/=-]*`)
+// jwtLike matches a compact JWS or JWE (IN-001).
+//
+// The header is base64 of a JSON object, so it starts with "ey" ({") or "ew"
+// ({ followed by whitespace), and is written in one alphabet, base64url or
+// standard base64, with optional '=' padding. A JWS payload is a JWT claims
+// set, also a JSON object, so it starts with "ey" or "ew" too, or is empty;
+// the signature may be empty (unsigned). A JWE has five segments, any of
+// which after the header may be empty. Later segments accept either alphabet.
+//
+// Requiring a JSON-shaped payload keeps paths such as
+// "new-service/.github/workflows/deploy.yml" from looking like a token
+// ("ew-service/" + ".github/workflows/deploy" + ".yml").
+var jwtLike = regexp.MustCompile(
+	`e[yw](?:[A-Za-z0-9_-]{8,}={0,2}|[A-Za-z0-9+/]{8,}={0,2})` + // header
+		`(?:` +
+		`\.(?:e[yw][A-Za-z0-9_+/=-]*)?\.[A-Za-z0-9_+/=-]*` + // JWS
+		`|(?:\.[A-Za-z0-9_+/=-]*){4}` + // JWE
+		`)`)
 
 // ErrJWTRejected is returned when an input contains something that looks like
 // a JWT. The message intentionally contains none of the input.
