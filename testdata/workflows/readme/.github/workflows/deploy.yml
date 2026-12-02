@@ -1,0 +1,17 @@
+# Synthetic workflow for the README example. Not run by GitHub (outside the repo-root .github/).
+name: Deploy
+on:
+  push:
+    branches: [main]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: aws-actions/configure-aws-credentials@0123456789abcdef0123456789abcdef01234567
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/example-deploy
+          aws-region: us-east-1

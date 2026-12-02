@@ -26,7 +26,20 @@ func loadWorkflow(path string) (workflow.Workflow, error) {
 	return workflow.Parse(data, path)
 }
 
-func runClaims(args []string, stdout, stderr io.Writer) int {
+func runClaims(args []string, realStdout, stderr io.Writer) int {
+	out := &cappedBuffer{}
+	code := claimsTo(args, out, realStdout, stderr)
+	if code == exitInput {
+		return code
+	}
+	if err := out.flush(realStdout); err != nil {
+		fmt.Fprintln(stderr, "oidcwhy claims:", err)
+		return exitInput
+	}
+	return code
+}
+
+func claimsTo(args []string, stdout, realStdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("claims", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // flag errors quote the argument; print our own message
 	var wfPaths, calledArgs multiFlag
@@ -38,7 +51,7 @@ func runClaims(args []string, stdout, stderr io.Writer) int {
 	fail := func(msg any) int { fmt.Fprintln(stderr, "oidcwhy claims:", msg); return exitInput }
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stdout, usage)
+			fmt.Fprint(realStdout, usage)
 			return exitOK
 		}
 		return fail("invalid or unknown flag; run \"oidcwhy help\"")
@@ -111,7 +124,7 @@ func writeClaimsText(w io.Writer, ctxs []claims.Context) {
 		}
 		fmt.Fprintf(w, "%s  job %s  event %s\n", c.Workflow, job, c.Event)
 		if c.Uses != "" {
-			fmt.Fprintf(w, "  uses                 %s\n", c.Uses)
+			fmt.Fprintf(w, "  uses                 %s\n", clip(c.Uses))
 		}
 		fmt.Fprintf(w, "  id-token             %s [%s]\n", c.IDToken, c.IDTokenRule)
 		for _, name := range claims.Names {
@@ -122,9 +135,9 @@ func writeClaimsText(w io.Writer, ctxs []claims.Context) {
 			}
 			switch v.Status {
 			case claims.Predicted:
-				fmt.Fprintf(w, "  %-20s %s %s\n", name, v.Values[0], rules)
+				fmt.Fprintf(w, "  %-20s %s %s\n", name, clip(v.Values[0]), rules)
 			case claims.Ambiguous:
-				fmt.Fprintf(w, "  %-20s one of %s %s\n", name, strings.Join(v.Values, " | "), rules)
+				fmt.Fprintf(w, "  %-20s one of %s %s\n", name, clipList(v.Values, " | "), rules)
 			case claims.Absent:
 				fmt.Fprintf(w, "  %-20s (absent) %s\n", name, rules)
 			default:
