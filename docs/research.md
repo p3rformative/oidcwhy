@@ -188,13 +188,23 @@ La parte de "por qué" es lo que lo diferencia del resto: no solo dice "inseguro
 
 ## 9. Preguntas abiertas
 
-1. ¿Alcance del MVP: solo GitHub Actions → AWS, o desde el inicio también IRSA (EKS)?
-2. ¿Go te parece bien, o prefieres Rust o Python por consistencia con reachwhy u otro proyecto?
-3. ¿Tienes (o quieres crear) una cuenta de AWS de pruebas para validar contra STS real y CloudTrail? Sin ella, la fidelidad del evaluador queda "según la doc".
-4. ¿La Action debe poder leer la API de GitHub (`customization/sub`) con un token de solo lectura, o nos quedamos 100 % offline?
-5. ¿El posicionamiento principal es "diagnóstico de fallos" (DX) o "auditoría de seguridad"? Recomiendo DX como gancho y seguridad como valor agregado, porque en seguridad ya hay muchos.
-6. ¿Licencia: MIT o Apache-2.0?
-7. ¿Nombre final `oidcwhy`? Revisé GitHub y no hay ningún repo con ese nombre exacto. *Sin verificar el registro en crates, npm o Homebrew.*
+Actualizado el 1 dic 2026. Estas preguntas estaban también en el README; se movieron aquí cuando se rehízo el README.
+
+1. **Alcance del MVP.** Resuelta: solo GitHub Actions → AWS. IRSA (EKS) queda para después.
+2. **Lenguaje.** Resuelta: Go, como proponía la sección de arquitectura (binario estático y GitHub Action).
+3. **Cuenta de AWS de pruebas.** No hay. Todo se prueba con fixtures sintéticos (cuenta `123456789012`, `example-org`). La fidelidad del evaluador queda "según la doc" hasta que exista una cuenta sandbox.
+4. **API `customization/sub` desde la Action.** Abierta. Por ahora la herramienta es 100 % offline: `sub_claim_prefix` y los demás datos entran como archivo de repo facts, que el usuario puede generar con su propia sesión de `gh`.
+5. **Posicionamiento.** Resuelta: el gancho es el diagnóstico de fallos ("Which claim fails, and why."); la auditoría de seguridad es valor secundario.
+6. **Licencia.** Resuelta: MIT, la licencia del repositorio.
+7. **Nombre.** Resuelta: `oidcwhy` se queda. El 1 dic 2026 se revisaron GitHub, crates.io, PyPI y npm, y el nombre está libre en los cuatro (crates.io, PyPI y npm devuelven HTTP 404; en GitHub el único repo con ese nombre es este).
+
+### Lo que la revisión del 1 dic 2026 añadió al MVP
+
+- El predictor del `sub` decide el formato con `sub_claim_prefix` o con la fecha de creación, rename o transferencia (después del 15 jul 2026), no solo con `use_immutable_subject`. Implementado; ver `docs/rules.md` (SUB-001 a SUB-006).
+- Mensaje específico cuando la trust policy usa `workflow_ref` o `repo_property_*`, que no aparecen en la tabla de condition keys de IAM. Pendiente.
+- Reusable workflows: el `sub` viene del caller y `job_workflow_ref` del workflow llamado. Pendiente.
+- `pull_request_target` bloqueado por defecto en repos públicos desde el 2 dic 2026. Pendiente.
+- Cambio de diseño respecto a la sección 2: si una entrada contiene un JWT, oidcwhy la rechaza con un error claro y no la escribe en ningún sitio; ya no decodifica el payload.
 
 ---
 

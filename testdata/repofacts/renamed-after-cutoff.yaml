@@ -1,0 +1,7 @@
+# Synthetic: old repository renamed after the cutoff (the configure-aws-credentials#1938 shape).
+owner: example-org
+repo: renamed-service
+owner_id: 1001
+repo_id: 4004
+created_at: "2023-05-10"
+renamed_at: "2026-08-27"
