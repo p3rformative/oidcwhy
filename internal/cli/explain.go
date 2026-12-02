@@ -19,7 +19,22 @@ const exitFindings = 1
 const scopeNote = "scope: trust policy only. The OIDC provider's audience list, SCPs, RCPs\n" +
 	"and other policy types are not checked [EXP-002]"
 
-func runExplain(args []string, stdout, stderr io.Writer) int {
+func runExplain(args []string, realStdout, stderr io.Writer) int {
+	out := &cappedBuffer{}
+	code := explainTo(args, out, realStdout, stderr)
+	if code == exitInput {
+		return code
+	}
+	if err := out.flush(realStdout); err != nil {
+		fmt.Fprintln(stderr, "oidcwhy explain:", err)
+		return exitInput
+	}
+	return code
+}
+
+// explainTo writes the report to stdout (a capped buffer); help goes to
+// realStdout directly.
+func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // flag errors quote the argument; print our own message
 	var wfPaths, calledArgs multiFlag
@@ -29,10 +44,11 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 	ref := fs.String("ref", "", "full git ref to use wherever the workflow does not decide it")
 	policyPath := fs.String("policy", "", "trust policy JSON, or the output of aws iam get-role")
 	claimsPath := fs.String("claims", "", "decoded claims (JSON or YAML), never a token")
+	roleARN := fs.String("role-arn", "", "ARN of the role the trust policy belongs to (checks the provider's account)")
 	fail := func(msg any) int { fmt.Fprintln(stderr, "oidcwhy explain:", msg); return exitInput }
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stdout, usage)
+			fmt.Fprint(realStdout, usage)
 			return exitOK
 		}
 		return fail("invalid or unknown flag; run \"oidcwhy help\"")
@@ -57,13 +73,25 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(fmt.Sprintf("--policy: %v", err))
 	}
+	if *roleARN != "" {
+		switch {
+		case !iam.ValidRoleARN(*roleARN):
+			return fail("--role-arn must be an IAM role ARN (arn:aws:iam::ACCOUNT:role/NAME)")
+		case pol.RoleARN != "" && pol.RoleARN != *roleARN:
+			return fail("--role-arn does not match Role.Arn in the get-role output")
+		}
+		pol.RoleARN = *roleARN
+	}
 
 	if *claimsPath != "" {
 		c, err := input.LoadClaims(*claimsPath)
 		if err != nil {
 			return fail(fmt.Sprintf("--claims: %v", err))
 		}
-		r := explain.Claims(pol, c)
+		r, err := explain.Claims(pol, c)
+		if err != nil {
+			return fail(err)
+		}
 		fmt.Fprintln(stdout, "decoded claims")
 		writeResult(stdout, pol, r)
 		fmt.Fprintln(stdout)

@@ -21,6 +21,15 @@ const MaxWork = 100000
 var ErrTooMuchWork = fmt.Errorf("the workflows and policy would need more than %d condition checks; "+
 	"pass fewer workflows or a smaller policy", MaxWork)
 
+// MaxCompareSteps bounds the total comparison cost (iam.Policy.Cost) of one
+// run, summed over all evaluated contexts, checked before any evaluation
+// (EXP-003). Long patterns against long claim values cost len×len each.
+const MaxCompareSteps = 50_000_000
+
+// ErrTooCostly is returned when the comparison cost exceeds MaxCompareSteps.
+var ErrTooCostly = fmt.Errorf("the policy values and claim values are too long to compare within %d steps; "+
+	"use shorter values or fewer workflows", MaxCompareSteps)
+
 // Outcome of one context.
 type Outcome struct {
 	Context claims.Context `json:"context"`
@@ -43,6 +52,16 @@ func Contexts(p iam.Policy, ctxs []claims.Context) ([]Outcome, error) {
 	if w := p.Weight(); w > 0 && n > MaxWork/w {
 		return nil, ErrTooMuchWork
 	}
+	steps := 0
+	for i := range out {
+		if out[i].Skipped != "" {
+			continue
+		}
+		steps += p.Cost(contextRequest{out[i].Context}, MaxCompareSteps-steps)
+		if steps > MaxCompareSteps {
+			return nil, ErrTooCostly
+		}
+	}
 	for i := range out {
 		if out[i].Skipped != "" {
 			continue
@@ -58,7 +77,7 @@ func skipReason(c claims.Context) string {
 	switch {
 	case c.IDToken == workflow.IDTokenNone:
 		return "id-token is none, so the job cannot request an OIDC token"
-	case !c.AWSStep && c.Uses == "":
+	case !c.AWSStep && c.Uses == "" && !c.UsesInvalid:
 		return "no aws-actions/configure-aws-credentials step"
 	}
 	return ""
@@ -96,9 +115,14 @@ func (r contextRequest) Key(name string) iam.KeyValue {
 	return kv
 }
 
-// Claims evaluates decoded claims (never a token) against the policy.
-func Claims(p iam.Policy, c input.Claims) iam.Result {
-	return iam.Evaluate(p, claimsRequest{c})
+// Claims evaluates decoded claims (never a token) against the policy, after
+// the same cost check as Contexts.
+func Claims(p iam.Policy, c input.Claims) (iam.Result, error) {
+	req := claimsRequest{c}
+	if p.Cost(req, MaxCompareSteps) > MaxCompareSteps {
+		return iam.Result{}, ErrTooCostly
+	}
+	return iam.Evaluate(p, req), nil
 }
 
 // claimsRequest maps decoded claims to condition keys (KEY-005).

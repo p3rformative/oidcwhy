@@ -26,8 +26,8 @@ const usage = `oidcwhy: which claim fails, and why.
 Usage:
   oidcwhy sub --repo-facts FILE --event EVENT [--ref REF] [--environment NAME] [--format text|json]
   oidcwhy claims --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF] [--format text|json]
-  oidcwhy explain --policy FILE --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF]
-  oidcwhy explain --policy FILE --claims FILE
+  oidcwhy explain --policy FILE [--role-arn ARN] --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF]
+  oidcwhy explain --policy FILE [--role-arn ARN] --claims FILE
   oidcwhy version
 
 Commands:
@@ -36,7 +36,9 @@ Commands:
             environment x ref in workflows (at most 10,000 contexts per run).
   explain   Check those claims, or decoded claims from --claims (never a token),
             against an IAM trust policy, using a documented subset of IAM. Says which
-            condition fails and why. Text output only. Exit 0 if every checked
+            condition fails and why. Without the role's ARN (--role-arn, or
+            Role.Arn in get-role output) the provider's account cannot be checked
+            and the result is UNKNOWN. Text output only. Exit 0 if every checked
             context is ALLOW, 1 if any is DENY or UNKNOWN, 2 on an input error.
   version   Print the version.
 

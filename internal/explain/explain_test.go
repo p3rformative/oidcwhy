@@ -20,7 +20,17 @@ func policy(t *testing.T, cond string) iam.Policy {
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.RoleARN = "arn:aws:iam::123456789012:role/example-deploy"
 	return p
+}
+
+func mustClaims(t *testing.T, p iam.Policy, c input.Claims) iam.Result {
+	t.Helper()
+	r, err := Claims(p, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 func ctx(env claims.Value) claims.Context {
@@ -115,35 +125,35 @@ func TestClaimsMapping(t *testing.T) {
 		{"aud missing", input.Claims{"sub": "x"}, iam.Deny},
 	}
 	for _, c := range cases {
-		if got := Claims(p, c.c).Verdict; got != c.want {
+		if got := mustClaims(t, p, c.c).Verdict; got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
 	}
 	idp := policy(t, `{"StringEquals":{"token.actions.githubusercontent.com:repository_id":"3003","token.actions.githubusercontent.com:sub":"x"}}`)
-	if got := Claims(idp, input.Claims{"sub": "x", "repository_id": 3003}).Verdict; got != iam.VerdictUnkn {
+	if got := mustClaims(t, idp, input.Claims{"sub": "x", "repository_id": 3003}).Verdict; got != iam.VerdictUnkn {
 		t.Errorf("numeric repository_id: %s", got)
 	}
 	amr := policy(t, `{"ForAnyValue:StringEquals":{"token.actions.githubusercontent.com:amr":"authenticated"},"StringEquals":{"token.actions.githubusercontent.com:sub":"x"}}`)
-	if got := Claims(amr, input.Claims{"sub": "x", "amr": []any{"authenticated"}}).Verdict; got != iam.Allow {
+	if got := mustClaims(t, amr, input.Claims{"sub": "x", "amr": []any{"authenticated"}}).Verdict; got != iam.Allow {
 		t.Errorf("amr list: %s", got)
 	}
-	if got := Claims(amr, input.Claims{"sub": "x", "amr": "authenticated"}).Verdict; got != iam.VerdictUnkn {
+	if got := mustClaims(t, amr, input.Claims{"sub": "x", "amr": "authenticated"}).Verdict; got != iam.VerdictUnkn {
 		t.Errorf("amr string: %s", got)
 	}
 }
 
 func TestSubFormatHint(t *testing.T) {
 	legacy := policy(t, `{"StringEquals":{"token.actions.githubusercontent.com:sub":"repo:example-org/new-service:ref:refs/heads/main"}}`)
-	r := Claims(legacy, input.Claims{"sub": "repo:example-org@1001/new-service@3003:ref:refs/heads/main"})
+	r := mustClaims(t, legacy, input.Claims{"sub": "repo:example-org@1001/new-service@3003:ref:refs/heads/main"})
 	if h := SubFormatHint(legacy, r.Statements[0].Conditions[0]); !strings.Contains(h, "legacy sub format") {
 		t.Errorf("immutable claim vs legacy policy: %q", h)
 	}
-	r = Claims(legacy, input.Claims{"sub": "repo:example-org@1001/new-service@3003:pull_request"})
+	r = mustClaims(t, legacy, input.Claims{"sub": "repo:example-org@1001/new-service@3003:pull_request"})
 	if h := SubFormatHint(legacy, r.Statements[0].Conditions[0]); h != "" {
 		t.Errorf("different suffix must not blame the format: %q", h)
 	}
 	imm := policy(t, `{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}`)
-	r = Claims(imm, input.Claims{"sub": "repo:example-org/new-service:ref:refs/heads/main"})
+	r = mustClaims(t, imm, input.Claims{"sub": "repo:example-org/new-service:ref:refs/heads/main"})
 	if h := SubFormatHint(imm, r.Statements[0].Conditions[0]); !strings.Contains(h, "immutable sub format") {
 		t.Errorf("legacy claim vs immutable policy: %q", h)
 	}

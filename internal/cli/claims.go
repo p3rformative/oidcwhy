@@ -26,7 +26,20 @@ func loadWorkflow(path string) (workflow.Workflow, error) {
 	return workflow.Parse(data, path)
 }
 
-func runClaims(args []string, stdout, stderr io.Writer) int {
+func runClaims(args []string, realStdout, stderr io.Writer) int {
+	out := &cappedBuffer{}
+	code := claimsTo(args, out, realStdout, stderr)
+	if code == exitInput {
+		return code
+	}
+	if err := out.flush(realStdout); err != nil {
+		fmt.Fprintln(stderr, "oidcwhy claims:", err)
+		return exitInput
+	}
+	return code
+}
+
+func claimsTo(args []string, stdout, realStdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("claims", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // flag errors quote the argument; print our own message
 	var wfPaths, calledArgs multiFlag
@@ -38,7 +51,7 @@ func runClaims(args []string, stdout, stderr io.Writer) int {
 	fail := func(msg any) int { fmt.Fprintln(stderr, "oidcwhy claims:", msg); return exitInput }
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stdout, usage)
+			fmt.Fprint(realStdout, usage)
 			return exitOK
 		}
 		return fail("invalid or unknown flag; run \"oidcwhy help\"")

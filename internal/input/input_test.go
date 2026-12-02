@@ -142,16 +142,38 @@ func TestRejectJWTShapes(t *testing.T) {
 		"jwe empty key":          url.EncodeToString([]byte(`{"alg":"dir","enc":"A256GCM"}`)) + "..aXZpdml2aXY.Y2lwaGVydGV4dA.dGFndGFn",
 		"header with whitespace": url.EncodeToString([]byte("{\n  \"alg\": \"none\"\n}")) + "." + url.EncodeToString([]byte(`{"sub":"x"}`)) + ".",
 		"unsigned empty sig":     hdr + "." + url.EncodeToString([]byte(`{"sub":"x"}`)) + ".",
+		"jwe with key":           hdr + ".a2V5a2V5a2V5.aXZpdml2aXY.Y2lwaGVydGV4dA.dGFndGFn",
+		"payload with newline":   hdr + "." + url.EncodeToString([]byte("{\n\"sub\":\"x\"}")) + ".c2ln",
+		"padded url header":      base64.URLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + url.EncodeToString([]byte(`{"sub":"x"}`)) + ".c2ln",
+		"after a letter":         "new" + fakeJWT(),
+		"in a path":              "example-org/new-service/" + fakeJWT() + "/x.yml",
 	}
 	for name, tok := range cases {
 		if err := RejectJWTString("x " + tok + " y"); !errors.Is(err, ErrJWTRejected) {
 			t.Errorf("%s: not rejected", name)
 		}
 	}
-	for _, ok := range []string{"repo:example-org/r:ref:refs/heads/main", "eyJ", "example.com.", "v1.2.3"} {
+	for _, ok := range []string{"repo:example-org/r:ref:refs/heads/main", "eyJ", "example.com.", "v1.2.3",
+		// Review round 1, low 5: repository names that start with "ew"/"ey"
+		// after a letter, in uses and job_workflow_ref.
+		"example-org/new-service/.github/workflows/deploy.yml@refs/heads/main",
+		"example-org/new-service/.github/workflows/a.b.c.yml@v1",
+		"example-org@1001/new-service@3003/.github/workflows/deploy.yml@refs/heads/main",
+		"example-org/eyeball-service/.github/workflows/deploy.yml@main",
+		"example-org/review-tools/.github/workflows/ci.yml",
+		"example-org/preview-site.github.io",
+	} {
 		if err := RejectJWTString(ok); err != nil {
 			t.Errorf("%q rejected", ok)
 		}
+	}
+}
+
+func TestJobWorkflowRefWithEwIsAccepted(t *testing.T) {
+	in := `{"sub":"repo:example-org/new-service:ref:refs/heads/main",` +
+		`"job_workflow_ref":"example-org/new-service/.github/workflows/deploy.yml@refs/heads/main"}`
+	if _, err := ParseClaims([]byte(in)); err != nil {
+		t.Fatalf("err = %v", err)
 	}
 }
 
