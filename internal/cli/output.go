@@ -70,7 +70,10 @@ var pathComponent = regexp.MustCompile(`^\.?[A-Za-z0-9]{1,16}(?:[-_][A-Za-z0-9]{
 // path component.
 func pathLike(m string) bool {
 	for _, piece := range strings.FieldsFunc(m, func(r rune) bool { return r == '/' || r == '.' }) {
-		if !pathComponent.MatchString(piece) {
+		// "eyJ" is the base64 of '{"', the start of a JSON object: the start of
+		// a JOSE header. A piece that starts with it is never treated as a
+		// path component, however short it is ({"alg":"x"} is 15 characters).
+		if strings.HasPrefix(piece, "eyJ") || !pathComponent.MatchString(piece) {
 			return false
 		}
 	}
@@ -95,15 +98,29 @@ func redactTokenLike(p []byte) []byte {
 	})
 }
 
-// flush writes the buffered report, or reports that it was too large.
+// flush writes the buffered report, or reports that it was too large. The
+// 64 MiB cap is checked again after neutralization, which can add bytes
+// (a zero-width space in each "##[").
 func (c *cappedBuffer) flush(stdout io.Writer) error {
 	if c.overflow {
 		return errOutputTooLarge
 	}
-	if _, err := stdout.Write(neutralizeCommands(c.buf.Bytes())); err != nil {
+	b := neutralizeCommands(c.buf.Bytes())
+	if len(b) > maxOutput {
+		return errOutputTooLarge
+	}
+	if _, err := stdout.Write(b); err != nil {
 		return errors.New("cannot write output")
 	}
 	return nil
+}
+
+// sanitizeOutput applies the output rules to one complete report: token-like
+// text is redacted (OUT-003) and workflow commands are neutralized (OUT-004).
+// It is for reports that are not written through a cappedBuffer, such as the
+// JSON of sub.
+func sanitizeOutput(b []byte) []byte {
+	return neutralizeCommands(redactTokenLike(b))
 }
 
 // neutralizeCommands keeps a report from carrying workflow commands when a
