@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files under testdata/golden")
@@ -223,25 +225,60 @@ func TestSARIFStructure(t *testing.T) {
 			if err != nil || u.String() == "" {
 				t.Errorf("bad uri %q", r.Locations[0].PhysicalLocation.ArtifactLocation.URI)
 			}
-			if filepath.IsAbs(args[4]) && u.Scheme != "file" {
-				t.Errorf("absolute path not a file URI: %q", u)
+			if u.Scheme != "" || strings.HasPrefix(u.Path, "/") {
+				t.Errorf("artifact URI is not relative: %q", u)
 			}
 		}
 	}
 }
 
-func TestArtifactURI(t *testing.T) {
+func TestArtifactLocation(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for in, want := range map[string]string{
-		"testdata/w.yml":         "testdata/w.yml",
-		"dir with space/a:b.yml": "dir%20with%20space/a:b.yml",
-		"a:b.yml":                "./a:b.yml",
-		"/abs/path/deploy.yml":   "file:///abs/path/deploy.yml",
-		"../up/deploy.yml":       "../up/deploy.yml",
-		"percent%/deploy.yml":    "percent%25/deploy.yml",
+		"testdata/w.yml":                           "testdata/w.yml",
+		filepath.Join(cwd, "testdata", "w.yml"):    "testdata/w.yml",
+		"dir with space/a:b.yml":                   "dir%20with%20space/a:b.yml",
+		"a:b.yml":                                  "./a:b.yml",
+		"../up/deploy.yml":                         "../up/deploy.yml",
+		filepath.Join(filepath.Dir(cwd), "up.yml"): "../up.yml",
+		"percent%/deploy.yml":                      "percent%25/deploy.yml",
 	} {
-		if got := artifactURI(in); got != want {
-			t.Errorf("artifactURI(%q) = %q, want %q", in, got, want)
+		got := artifactLocation(in)
+		if got.URI != want || got.URIBaseID != "SRCROOT" {
+			t.Errorf("artifactLocation(%q) = %+v, want %q under SRCROOT", in, got, want)
 		}
+	}
+}
+
+// P-4 (Auditor): the same file gives the same SARIF log whether its path is
+// given relative or absolute.
+func TestSARIFSameForRelativeAndAbsolutePaths(t *testing.T) {
+	toRoot(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := withFormat(explainRuns[0].args, "sarif")
+	abs := append([]string{}, rel...)
+	for i, a := range abs {
+		if strings.HasPrefix(a, "testdata/") {
+			abs[i] = filepath.Join(cwd, a)
+		}
+	}
+	_, a, _ := run(rel...)
+	_, b, _ := run(abs...)
+	if a != b || !strings.Contains(a, `"uriBaseId": "SRCROOT"`) {
+		t.Errorf("relative and absolute runs differ or lack SRCROOT:\n%s\n---\n%s", a, b)
+	}
+	c1, c2 := withFormat(explainRuns[1].args, "sarif"), withFormat(explainRuns[1].args, "sarif")
+	c2[4] = filepath.Join(cwd, c2[4])
+	_, a, _ = run(c1...)
+	_, b, _ = run(c2...)
+	if a != b {
+		t.Errorf("--claims: relative and absolute policy paths differ")
 	}
 }
 
@@ -344,5 +381,146 @@ func TestHelpListsLimits(t *testing.T) {
 	}
 	if regexp.MustCompile(`(?i)planned[^\n]*(json|sarif)`).MatchString(out) {
 		t.Error("help still says JSON or SARIF is planned")
+	}
+}
+
+// P-2 (Auditor): with 10,000 contexts whose refs are about 10,000 characters
+// long, JSON is clipped like text and fits the output cap, so all three
+// formats give the same exit code (OUT-001).
+func TestJSONClippedAtContextLimit(t *testing.T) {
+	branches := make([]string, 100)
+	for i := range branches {
+		branches[i] = strings.Repeat("b", 9800) + fmt.Sprintf("%03d", i)
+	}
+	var jobs strings.Builder
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&jobs, "  j%03d:\n    runs-on: x\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v6\n", i)
+	}
+	wf := writeTemp(t, "long.yml", "on:\n  push:\n    branches: ["+strings.Join(branches, ",")+
+		"]\npermissions: {id-token: write}\njobs:\n"+jobs.String())
+	pol := writeTemp(t, "env.json", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},"StringLike":{"token.actions.githubusercontent.com:environment":"*"}}}]}`)
+	args := []string{"explain", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--policy", pol, "--role-arn", roleARN}
+	textCode, _, _ := run(args...)
+	if textCode == 2 {
+		t.Fatal("text: exit 2")
+	}
+	for _, f := range []string{"json", "sarif"} {
+		code, out, errs := run(withFormat(args, f)...)
+		if code != textCode || errs != "" {
+			t.Fatalf("%s: exit %d stderr %q", f, code, errs)
+		}
+		if f == "json" {
+			if strings.Contains(out, strings.Repeat("b", MaxShownChars+1)) || !strings.Contains(out, "… (+") {
+				t.Errorf("JSON values are not clipped")
+			}
+			t.Logf("JSON: %d MB", len(out)>>20)
+		}
+	}
+}
+
+// P-3 (Auditor): the compact JWS forms the input check does not detect
+// (IN-001) are not printed by explain, in any format, wherever they come
+// from (OUT-003).
+func TestExplainDoesNotEchoGapTokens(t *testing.T) {
+	toRoot(t)
+	e := base64.RawURLEncoding.EncodeToString
+	h, sig := e([]byte(`{"alg":"none","typ":"JWT"}`)), e([]byte("synthetic-signature"))
+	jws := func(payload string) string { return h + "." + e([]byte(payload)) + "." + sig }
+	full := jws(`{"sub":"repo:example-org/x:ref:refs/heads/main"}`)
+	gaps := map[string]string{
+		"text": jws("synthetic payload"), "array": jws("[1,2,3]"), "space": jws(` {"sub":"x"}`), "nested": jws(full),
+		"empty-object": jws("{}"), "no-signature": h + "." + e([]byte("synthetic payload")) + ".",
+		"long": jws(strings.Repeat("synthetic ", 40)),
+	}
+	const provider = `{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}`
+	for name, tok := range gaps {
+		stmt := func(sid, op, key, val string) string {
+			return writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":[{"Sid":"`+sid+`","Effect":"Allow","Principal":`+provider+
+				`,"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"`+op+`":{"`+key+`":"`+val+`"}}}]}`)
+		}
+		sub := "token.actions.githubusercontent.com:sub"
+		wf := writeTemp(t, "w.yml", "on: push\npermissions: {id-token: write}\njobs:\n  \""+tok+
+			"\":\n    runs-on: ubuntu-latest\n    environment: \""+tok+"\"\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v6\n")
+		claimsFile := writeTemp(t, "c.json", `{"sub":"`+tok+`","aud":"sts.amazonaws.com"}`)
+		ok := stmt("S", "StringLike", sub, "repo:example-org/*")
+		cases := map[string][]string{
+			"sid":    {"explain", "--claims", "testdata/claims/decoded.json", "--policy", stmt(tok, "StringLike", sub, "x"), "--role-arn", roleARN},
+			"key":    {"explain", "--claims", "testdata/claims/decoded.json", "--policy", stmt("S", "StringLike", "token.actions.githubusercontent.com:"+tok, "x"), "--role-arn", roleARN},
+			"op":     {"explain", "--claims", "testdata/claims/decoded.json", "--policy", stmt("S", tok, sub, "x"), "--role-arn", roleARN},
+			"value":  {"explain", "--claims", "testdata/claims/decoded.json", "--policy", stmt("S", "StringLike", sub, tok), "--role-arn", roleARN},
+			"claims": {"explain", "--claims", claimsFile, "--policy", ok, "--role-arn", roleARN},
+			"job":    {"explain", "--workflow", wf, "--repo-facts", "testdata/repofacts/new-service-full.yaml", "--policy", ok, "--role-arn", roleARN},
+		}
+		for what, args := range cases {
+			for _, f := range []string{"text", "json", "sarif"} {
+				code, out, errs := run(withFormat(args, f)...)
+				if code == 2 {
+					// Rejected outright is fine, as long as nothing is echoed.
+					t.Logf("%s/%s/%s: exit 2 %q", name, what, f, errs)
+				}
+				for _, seg := range strings.Split(tok, ".") {
+					if len(seg) >= 10 && (strings.Contains(out, seg) || strings.Contains(errs, seg)) {
+						t.Errorf("%s/%s/%s: output contains part of the token:\n%s%s", name, what, f, out, errs)
+					}
+				}
+				if f == "json" && code != 2 {
+					var v any
+					if err := json.Unmarshal([]byte(out), &v); err != nil {
+						t.Errorf("%s/%s: redacted JSON is invalid: %v", name, what, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestRedactTokenLike(t *testing.T) {
+	for in, want := range map[string]string{
+		"x eyJhbGciOiJub25lIn0.c3ludGhldGlj.c2ln y":        "x " + RedactedToken + " y",
+		"eyJhbGciOiJub25lIn0.e30.":                         RedactedToken,
+		"testdata/workflows/aws-deploy.yml":                "testdata/workflows/aws-deploy.yml",
+		"token.actions.githubusercontent.com:sub":          "token.actions.githubusercontent.com:sub",
+		"repo:example-org/new-service:ref:refs/heads/main": "repo:example-org/new-service:ref:refs/heads/main",
+		"theyJhbGciOiJub25lIn0.c3ludGhldGlj.c2ln":          "theyJhbGciOiJub25lIn0.c3ludGhldGlj.c2ln",
+	} {
+		if got := string(redactTokenLike([]byte(in))); got != want {
+			t.Errorf("redact(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// OUT-004 (B1 of PR #6): no line of a report is a workflow command for the
+// GitHub Actions runner, which splits lines on \n and \r and trims leading
+// whitespace before looking for "::".
+func TestReportsCarryNoWorkflowCommands(t *testing.T) {
+	toRoot(t)
+	const provider = `{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}`
+	for _, inj := range []string{`\n::warning::x`, `\r::warning::x`, `\r\n  ::error file=a::x`, `\n##[warning]x`, "\\u2003\\n\\u00a0::notice::x"} {
+		pol := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":[{"Sid":"S","Effect":"Allow","Principal":`+provider+
+			`,"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"x`+inj+
+			`","token.actions.githubusercontent.com:workflow_ref`+inj+`":"y"}}}]}`)
+		wf := writeTemp(t, "w.yml", "on: push\npermissions: {id-token: write}\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment: \"prod"+
+			inj+"\"\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v6\n")
+		for _, args := range [][]string{
+			{"explain", "--claims", "testdata/claims/decoded.json", "--policy", pol, "--role-arn", roleARN},
+			{"explain", "--workflow", wf, "--repo-facts", "testdata/repofacts/new-service-full.yaml", "--policy", pol, "--role-arn", roleARN},
+			{"claims", "--workflow", wf, "--repo-facts", "testdata/repofacts/new-service-full.yaml"},
+			{"lint", "--policy", pol},
+		} {
+			code, out, errs := run(args...)
+			if code == 2 {
+				t.Errorf("%q %v: exit 2 %q", inj, args[:2], errs)
+				continue
+			}
+			if !regexp.MustCompile(`\\::|\\##\[|\\r|not shown`).MatchString(out) {
+				t.Errorf("%q %v: the injected text is not in the report at all:\n%s", inj, args[:2], out)
+			}
+			for _, line := range regexp.MustCompile(`\r\n|\r|\n`).Split(out, -1) {
+				rest := strings.TrimLeftFunc(line, unicode.IsSpace)
+				if strings.HasPrefix(rest, "::") || strings.HasPrefix(rest, "##[") {
+					t.Errorf("%q %v: workflow command line %q", inj, args[:2], line)
+				}
+			}
+		}
 	}
 }

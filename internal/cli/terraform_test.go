@@ -1,7 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -116,5 +120,135 @@ func TestLintReadsTerraform(t *testing.T) {
 	code, got, errs := run("lint", "--policy", tf("state-two-roles.json"), "--tf-address", "module.ci.aws_iam_role.this")
 	if code != 0 || got != want || errs != "" {
 		t.Errorf("exit %d\n%s\nwant\n%s%s", code, got, want, errs)
+	}
+}
+
+// tfRoleJSON is one aws_iam_role resource with the legacy-sub policy and the
+// example role ARN.
+func tfRoleJSON(t *testing.T, address string) string {
+	t.Helper()
+	doc, err := os.ReadFile(filepath.Join("testdata", "policies", "legacy-sub.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v any
+	if err := json.Unmarshal(doc, &v); err != nil {
+		t.Fatal(err)
+	}
+	compact, _ := json.Marshal(v)
+	quoted, _ := json.Marshal(string(compact))
+	return `{"address":"` + address + `","mode":"managed","type":"aws_iam_role","name":"r","values":{"arn":"` + roleARN +
+		`","assume_role_policy":` + string(quoted) + `}}`
+}
+
+// wafRule is a WAFv2 web ACL whose statement nests and_statement n times,
+// the shape the provider uses for compound rules (synthetic).
+func wafRule(address string, n int) string {
+	stmt := `{"byte_match_statement":[{"search_string":"x"}]}`
+	for i := 0; i < n; i++ {
+		stmt = `{"and_statement":[{"statement":[` + stmt + `,{"geo_match_statement":[{"country_codes":["US"]}]}]}]}`
+	}
+	return `{"address":"` + address + `","mode":"managed","type":"aws_wafv2_web_acl","name":"w","values":{"rule":[{"name":"r","statement":[` + stmt + `]}]}}`
+}
+
+// P-1 (Auditor): the 32-level limit applies to the selected role and its
+// policy, not to the whole Terraform file.
+func TestTerraformDepth(t *testing.T) {
+	toRoot(t)
+	_, want, _ := run("explain", "--claims", "testdata/claims/decoded.json", "--policy", "testdata/policies/legacy-sub.json", "--role-arn", roleARN)
+
+	// A role 20 modules deep.
+	addr := "aws_iam_role.r"
+	for i := 20; i >= 1; i-- {
+		addr = fmt.Sprintf("module.m%d.", i) + addr
+	}
+	inner := `{"resources":[` + tfRoleJSON(t, addr) + `]}`
+	for i := 20; i >= 1; i-- {
+		inner = `{"address":"m` + strconv.Itoa(i) + `","resources":[],"child_modules":[` + inner + `]}`
+	}
+	deepRole := writeTemp(t, "deep-role.json", `{"format_version":"1.0","values":{"root_module":{"resources":[],"child_modules":[`+inner+`]}}}`)
+	code, got, errs := run("explain", "--claims", "testdata/claims/decoded.json", "--policy", deepRole)
+	if code != 1 || got != want || errs != "" {
+		t.Errorf("role 20 modules deep: exit %d stderr %q\n%s", code, errs, got)
+	}
+
+	// A sibling WAFv2 web ACL nested far deeper than 32 levels.
+	waf := writeTemp(t, "waf.json", `{"format_version":"1.0","values":{"root_module":{"resources":[`+wafRule("aws_wafv2_web_acl.w", 20)+`,`+
+		tfRoleJSON(t, "aws_iam_role.r")+`]}}}`)
+	code, got, errs = run("explain", "--claims", "testdata/claims/decoded.json", "--policy", waf)
+	if code != 1 || got != want || errs != "" {
+		t.Errorf("deep WAF sibling: exit %d stderr %q\n%s", code, errs, got)
+	}
+	if code, _, _ := run("lint", "--policy", waf); code != 0 {
+		t.Errorf("lint with a deep WAF sibling: exit %d", code)
+	}
+
+	// The whole file still has a limit, with its own message.
+	tooDeep := writeTemp(t, "too-deep.json", `{"format_version":"1.0","values":{"x":`+strings.Repeat("[", 600)+strings.Repeat("]", 600)+`}}`)
+	code, out, errs := run("explain", "--claims", "testdata/claims/decoded.json", "--policy", tooDeep)
+	if code != 2 || out != "" || !strings.Contains(errs, "nested more than 512 levels deep, the limit for a whole terraform show -json file") {
+		t.Errorf("file over 512 levels: exit %d stderr %q", code, errs)
+	}
+
+	// The selected role itself keeps the 32-level limit.
+	deepTag := `"x"`
+	for i := 0; i < 40; i++ {
+		deepTag = `{"a":` + deepTag + `}`
+	}
+	role := strings.Replace(tfRoleJSON(t, "aws_iam_role.r"), `"values":{`, `"values":{"tags":`+deepTag+`,`, 1)
+	deepTags := writeTemp(t, "deep-tags.json", `{"format_version":"1.0","values":{"root_module":{"resources":[`+role+`]}}}`)
+	code, _, errs = run("explain", "--claims", "testdata/claims/decoded.json", "--policy", deepTags)
+	if code != 2 || !strings.Contains(errs, "the selected aws_iam_role resource is nested more than 32 levels deep") {
+		t.Errorf("deep role: exit %d stderr %q", code, errs)
+	}
+
+	// So does the policy document inside it, with a message that names it.
+	deepDoc := `"x"`
+	for i := 0; i < 40; i++ {
+		deepDoc = `[` + deepDoc + `]`
+	}
+	docJSON, _ := json.Marshal(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":{"k":` + deepDoc + `}}}]}`)
+	deepPolicy := writeTemp(t, "deep-policy.json", `{"format_version":"1.0","values":{"root_module":{"resources":[{"address":"aws_iam_role.r","mode":"managed","type":"aws_iam_role","name":"r","values":{"assume_role_policy":`+string(docJSON)+`}}]}}}`)
+	code, _, errs = run("explain", "--claims", "testdata/claims/decoded.json", "--policy", deepPolicy)
+	if code != 2 || !strings.Contains(errs, "assume_role_policy: policy JSON is nested more than 32 levels deep") {
+		t.Errorf("deep policy: exit %d stderr %q", code, errs)
+	}
+}
+
+// P-5 (Auditor): two roles with the address given to --tf-address are an
+// input error, not a silent choice.
+func TestTerraformDuplicateAddress(t *testing.T) {
+	toRoot(t)
+	dup := writeTemp(t, "dup.json", `{"format_version":"1.0","values":{"root_module":{"resources":[`+
+		tfRoleJSON(t, "aws_iam_role.r")+`,`+tfRoleJSON(t, "aws_iam_role.r")+`]}}}`)
+	code, out, errs := run("explain", "--claims", "testdata/claims/decoded.json", "--policy", dup, "--tf-address", "aws_iam_role.r")
+	if code != 2 || out != "" || !strings.Contains(errs, "more than one aws_iam_role in the Terraform output has the address") {
+		t.Errorf("exit %d stderr %q", code, errs)
+	}
+}
+
+// P-5 (Auditor): messages name the Terraform arn, not Role.Arn.
+func TestTerraformARNMessages(t *testing.T) {
+	toRoot(t)
+	role := strings.Replace(tfRoleJSON(t, "aws_iam_role.r"), `"arn":"`+roleARN+`"`, `"arn":"arn:aws:iam::123456789012:user/x"`, 1)
+	f := writeTemp(t, "bad-arn.json", `{"format_version":"1.0","values":{"root_module":{"resources":[`+role+`]}}}`)
+	_, out, _ := run("explain", "--claims", "testdata/claims/decoded.json", "--policy", f)
+	if !strings.Contains(out, "arn in the Terraform output is not an IAM role ARN") || strings.Contains(out, "Role.Arn") {
+		t.Errorf("message:\n%s", out)
+	}
+}
+
+// An escaped token outside the policy is rejected too: the decoded file is
+// checked again (IN-001, POL-010).
+func TestTerraformEscapedTokenElsewhere(t *testing.T) {
+	toRoot(t)
+	tok := token()
+	escaped := strings.ReplaceAll(tok, ".", `\u002e`)
+	role := strings.Replace(tfRoleJSON(t, "aws_iam_role.r"), `"values":{`, `"values":{"tags":{"t":"`+escaped+`"},`, 1)
+	f := writeTemp(t, "esc.json", `{"format_version":"1.0","values":{"root_module":{"resources":[`+role+`]}}}`)
+	code, out, errs := run("explain", "--claims", "testdata/claims/decoded.json", "--policy", f)
+	assertNoToken(t, tok, out, errs)
+	if code != 2 || !strings.Contains(errs, "JWT") {
+		t.Errorf("exit %d stderr %q", code, errs)
 	}
 }

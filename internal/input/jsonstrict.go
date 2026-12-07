@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -15,15 +16,28 @@ var ErrDuplicateKey = errors.New("JSON has a duplicate key")
 // ErrInvalidJSON is a generic JSON syntax error that quotes no input.
 var ErrInvalidJSON = errors.New("invalid JSON")
 
-const maxJSONDepth = 32
+// MaxJSONDepth is the nesting limit for input documents: policies, claims and
+// repo facts (IN-002).
+const MaxJSONDepth = 32
+
+// DepthError is returned when JSON is nested deeper than a limit. It quotes
+// no input.
+type DepthError struct{ Max int }
+
+func (e *DepthError) Error() string {
+	return fmt.Sprintf("JSON is nested more than %d levels deep", e.Max)
+}
 
 // DecodeJSONNoDup decodes one JSON value (objects as map[string]any, numbers
-// as json.Number) and rejects duplicate object keys, nesting deeper than 32
-// levels, and trailing data.
-func DecodeJSONNoDup(data []byte) (any, error) {
+// as json.Number) and rejects duplicate object keys, nesting deeper than
+// MaxJSONDepth levels, and trailing data.
+func DecodeJSONNoDup(data []byte) (any, error) { return DecodeJSONNoDupDepth(data, MaxJSONDepth) }
+
+// DecodeJSONNoDupDepth is DecodeJSONNoDup with another nesting limit.
+func DecodeJSONNoDupDepth(data []byte, maxDepth int) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(data)))
 	dec.UseNumber()
-	v, err := decodeJSONValue(dec, 0)
+	v, err := decodeJSONValue(dec, 0, maxDepth)
 	if err != nil {
 		return nil, err
 	}
@@ -33,9 +47,29 @@ func DecodeJSONNoDup(data []byte) (any, error) {
 	return v, nil
 }
 
-func decodeJSONValue(dec *json.Decoder, depth int) (any, error) {
-	if depth > maxJSONDepth {
-		return nil, errors.New("JSON is nested too deeply")
+// JSONDepth returns the nesting depth of a decoded value, counted like the
+// decoder counts it: a scalar is 0, an object or array one more than its
+// deepest member.
+func JSONDepth(v any) int {
+	d := 0
+	switch x := v.(type) {
+	case map[string]any:
+		for _, e := range x {
+			d = max(d, JSONDepth(e)+1)
+		}
+		return max(d, 1)
+	case []any:
+		for _, e := range x {
+			d = max(d, JSONDepth(e)+1)
+		}
+		return max(d, 1)
+	}
+	return 0
+}
+
+func decodeJSONValue(dec *json.Decoder, depth, maxDepth int) (any, error) {
+	if depth > maxDepth {
+		return nil, &DepthError{Max: maxDepth}
 	}
 	tok, err := dec.Token()
 	if err != nil {
@@ -60,7 +94,7 @@ func decodeJSONValue(dec *json.Decoder, depth int) (any, error) {
 			if _, dup := m[k]; dup {
 				return nil, ErrDuplicateKey
 			}
-			v, err := decodeJSONValue(dec, depth+1)
+			v, err := decodeJSONValue(dec, depth+1, maxDepth)
 			if err != nil {
 				return nil, err
 			}
@@ -73,7 +107,7 @@ func decodeJSONValue(dec *json.Decoder, depth int) (any, error) {
 	case '[':
 		a := []any{}
 		for dec.More() {
-			v, err := decodeJSONValue(dec, depth+1)
+			v, err := decodeJSONValue(dec, depth+1, maxDepth)
 			if err != nil {
 				return nil, err
 			}

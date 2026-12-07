@@ -1,8 +1,12 @@
 # Machine-readable output of `oidcwhy explain`
 
-`oidcwhy explain --format json` and `oidcwhy explain --format sarif` print the same verdicts as the text report, with the same exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 on an input error. On an input error nothing is printed to stdout. Rules: OUT-001 and OUT-002 in [rules.md](rules.md).
+`oidcwhy explain --format json` and `oidcwhy explain --format sarif` print the same verdicts as the text report, with the same exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 on an input error. On an input error nothing is printed to stdout. Rules: OUT-001, OUT-002 and OUT-003 in [rules.md](rules.md).
 
-Both formats share the limits of the text report (EXP-003), with one difference: values are not cut to 256 characters in JSON, as in the JSON output of `oidcwhy claims`. A report larger than 64 MiB is not printed (exit 2). Every value comes from input that passed the JWT check (IN-001).
+Both formats cut values as the text report does (EXP-003): every string copied from the input is cut to 256 characters, with the suffix `… (+N characters)`. In JSON, the lists `policy_values` and claim `values` keep their first 8 values, and `policy_values_more` and `values_more` say how many were left out (the text report writes `(+N more)`; in a JSON array that marker would look like a value). The JSON output of `oidcwhy claims` is not cut.
+
+Every value comes from input that passed the JWT check (IN-001). In addition, text that has the shape of a compact JWS or JWE (`ey…`/`ew…` and two dots, whatever the payload) is replaced with `(redacted-token-like)` in every report, before values are cut (OUT-003). This covers the forms IN-001 does not reject; it does not cover a token with its dots percent-encoded or replaced, a token inside standard base64, or the JWS JSON serialization.
+
+A report larger than 64 MiB is not printed (exit 2), in any format. JSON is larger than text for the same run: for a synthetic workflow with 10,000 contexts and long names, near the 1 MiB input limit, text took 15.3 MB and JSON 33.2 MB (before values were cut, JSON went over 64 MiB and exited 2 while text exited 0). A run whose text report fits can still have a JSON report over the cap; it then exits 2 and prints nothing.
 
 ## JSON (`oidcwhy.explain/v1`)
 
@@ -67,7 +71,8 @@ The `inferred` and `inference_note` fields belong to `principal`; `principal` an
 | `result` | tri-state | Whether the condition holds. |
 | `rule` | string | The rule behind the result. |
 | `reason` | string, optional | Why, when the result needs explaining. |
-| `policy_values` | array of strings, optional | The values in the policy. |
+| `policy_values` | array of strings, optional | The values in the policy: at most 8, each cut to 256 characters. |
+| `policy_values_more` | number, optional | How many policy values were left out of `policy_values`. |
 | `problem` | string, optional | Why the policy values cannot be evaluated (COND-009). |
 | `claim` | object, optional | The request value of the key, below. |
 | `hint` | string, optional | Why a `sub` comparison fails because of the `sub` format, when that is the cause. |
@@ -78,7 +83,8 @@ The `inferred` and `inference_note` fields belong to `principal`; `principal` an
 |---|---|---|
 | `name` | string, optional | The token claim the key maps to. |
 | `kind` | string | `"present"`, `"absent"`, `"ambiguous"` (one of several values) or `"unknown"`. |
-| `values` | array of strings, optional | The value, the possible values, or the members of a multivalued key. |
+| `values` | array of strings, optional | The value, the possible values, or the members of a multivalued key: at most 8, each cut to 256 characters. |
+| `values_more` | number, optional | How many values were left out of `values`. |
 | `multi` | boolean, optional | True for a multivalued key such as `amr`. |
 | `rules` | array of strings, optional | Rules behind the value. |
 | `notes` | array of strings, optional | Notes about the value. |
@@ -194,17 +200,19 @@ $ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.
 
 - **Results.** One result per DENY or UNKNOWN context, with `kind` `"fail"`. DENY has `level` `"error"`, UNKNOWN has `level` `"warning"`. ALLOW and SKIPPED contexts are not results; their counts are in the run's `properties.oidcwhy.summary`, with the same fields as the JSON `summary`. A run where every checked context is ALLOW has an empty `results` array.
 - **Rules.** `ruleId` is the verdict's rule (`EVAL-001` explicit deny, `EVAL-002` implicit deny, `EVAL-003` unknown). `tool.driver.rules` lists the rules the results use, and `ruleIndex` points into it. `helpUri` points at docs/rules.md.
-- **Message.** The verdict, its reason, the context (job, event, ref, environment), and up to 8 conditions that do not hold, with the claim and policy values cut to 256 characters as in text output.
-- **Location.** The workflow file, or for `--claims` the policy file, as `physicalLocation.artifactLocation.uri`: a relative path stays a relative URI reference, an absolute path becomes a `file:` URI. There is no `region`: oidcwhy does not keep line numbers.
-- **Fingerprint.** `partialFingerprints["oidcwhyContext/v1"]` is a SHA-256 of the rule, workflow path, job, called job, event, predicted ref and environment, and `uses`, so the same context keeps the same fingerprint between runs.
-- **Properties.** Each result's `properties` has the `verdict` and, for workflows, `workflow`, `job`, `event`, and `called_job`, `ref`, `environment` when known.
+- **Message.** The verdict, its reason, the context (job, event, ref, environment), and up to 8 conditions that do not hold. Every string from the input in it (statement effect, condition operator and key, claim and policy values, job, event, ref, environment) is cut to 256 characters as in text output, after token-like text is redacted (OUT-003).
+- **Location.** The workflow file, or for `--claims` the policy file, as `physicalLocation.artifactLocation`: a `uri` relative to the directory oidcwhy runs in, with `uriBaseId` `"SRCROOT"`, whether the path was given relative or absolute. A file outside that directory gets a URI that starts with `../`. The run's `originalUriBaseIds` declares `SRCROOT` with a description and no `uri`, so the log does not depend on the machine; the consumer decides where `SRCROOT` is. Only when no relative path exists (a file on another Windows drive) is the URI an absolute `file:` URI without `uriBaseId`. There is no `region`: oidcwhy does not keep line numbers.
+- **Fingerprint.** `partialFingerprints["oidcwhyContext/v2"]` is a SHA-256 of the rule, the location (`uriBaseId` and `uri`), job, called job, event, predicted ref and environment, and `uses`, so the same context keeps the same fingerprint between runs, with relative or absolute paths.
+- **Properties.** Each result's `properties` has the `verdict` and, for workflows, `workflow` (the location `uri`), `job`, `event`, and `called_job`, `ref`, `environment` when known, each cut to 256 characters.
 
 ### How the SARIF output is validated
 
-- **In the repository** (`go test`): `TestSARIFStructure` checks the parts of the format oidcwhy fills: `version` `"2.1.0"`, the `$schema` URI, one run, the driver name, `ruleIndex` pointing at the result's rule, `kind` and `level`, one location with a URI that parses (a `file:` URI for an absolute path). `TestExplainFormatGoldens` compares the output of four runs with the files in `testdata/golden`. These tests do not use the OASIS JSON schema.
-- **Outside the repository**: the golden files and other outputs (an all-ALLOW run, absolute paths, a 10,000-context run) were validated against the official OASIS schema, `sarif-schema-2.1.0.json` from `https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/`, with Python `jsonschema` 4.23.0 (Draft 4 validator, URI formats checked). The schema and the validator are not in the repository and are not dependencies of oidcwhy.
+- **In the repository** (`go test`): `TestSARIFStructure` checks the parts of the format oidcwhy fills: `version` `"2.1.0"`, the `$schema` URI, one run, the driver name, `ruleIndex` pointing at the result's rule, `kind` and `level`, one location with a relative URI that parses. `TestSARIFSameForRelativeAndAbsolutePaths` checks that relative and absolute paths give the same log. `TestExplainFormatGoldens` compares the output of four runs with the files in `testdata/golden`. These tests do not use the OASIS JSON schema.
+- **Outside the repository**: the golden files and other outputs (an all-ALLOW run, absolute paths, a file outside the working directory, a 10,000-context run, values with redacted tokens) were validated against the official OASIS schema, `sarif-schema-2.1.0.json` from `https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/`, with Python `jsonschema` 4.23.0 (Draft 4 validator, URI formats checked). The schema and the validator are not in the repository and are not dependencies of oidcwhy.
 
 The JSON schema validates the shape of the log, not every rule in the SARIF specification. Two rules of the [specification](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif-v2.1.0-errata01-os-complete.html) that the schema does not check are covered by `TestSARIFStructure`: a result whose `level` is not `"none"` has `kind` `"fail"` (section 3.27.9), and `ruleIndex` points at the rule named by `ruleId`.
+
+Uploading this SARIF to GitHub code scanning has not been tested. Results have no `region`, and their URIs are relative to `SRCROOT`, which the log leaves to the consumer; how a consumer resolves them has not been checked.
 
 ### Example
 
@@ -238,6 +246,13 @@ $ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.
           ]
         }
       },
+      "originalUriBaseIds": {
+        "SRCROOT": {
+          "description": {
+            "text": "The directory oidcwhy ran in; artifact URIs are relative to it."
+          }
+        }
+      },
       "results": [
         {
           "ruleId": "EVAL-002",
@@ -251,13 +266,14 @@ $ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "testdata/workflows/readme/.github/workflows/deploy.yml"
+                  "uri": "testdata/workflows/readme/.github/workflows/deploy.yml",
+                  "uriBaseId": "SRCROOT"
                 }
               }
             }
           ],
           "partialFingerprints": {
-            "oidcwhyContext/v1": "20025400aa21c73497f4211760d85aec2dfcc9f65bf840acf3385d8db7b64645"
+            "oidcwhyContext/v2": "5ea9960e7c2fb08773204596fbcfb3544defcbad76d39531261e19e0448b8f34"
           },
           "properties": {
             "environment": "production",

@@ -419,12 +419,12 @@ var roleAccount = regexp.MustCompile(`^arn:(aws|aws-cn|aws-us-gov):iam::([0-9]{1
 func sameAccount(pol Policy, partition, account string) (Tri, string) {
 	roleARN := pol.RoleARN
 	if roleARN == "" && pol.RoleARNInvalid {
-		return Unknown, "Role.Arn is not an IAM role ARN, so the provider ARN's account (" + account +
+		return Unknown, pol.roleARNSource() + " is not an IAM role ARN, so the provider ARN's account (" + account +
 			") cannot be checked [POL-007]"
 	}
 	if roleARN == "" {
 		return Unknown, "the role's account is unknown, so the provider ARN's account (" + account +
-			") cannot be checked; pass get-role output (Role.Arn) or --role-arn [POL-007]"
+			") cannot be checked; pass --role-arn, get-role output (Role.Arn) or Terraform output with a known arn [POL-007]"
 	}
 	m := roleAccount.FindStringSubmatch(roleARN)
 	if m == nil {
@@ -450,7 +450,7 @@ func evalAction(p Policy, s Statement) (Tri, string) {
 	why := "does not include sts:AssumeRoleWithWebIdentity [POL-004]"
 	for _, a := range s.Actions {
 		if len(a) > MaxCompareLen {
-			res, why = or(res, Unknown), fmt.Sprintf("an Action value is longer than %d characters [EXP-003]", MaxCompareLen)
+			res, why = or(res, Unknown), fmt.Sprintf("an Action value is longer than %d bytes [EXP-003]", MaxCompareLen)
 			continue
 		}
 		m, ok := p.budget.glob(strings.ToLower(a), assumeAction)
@@ -664,12 +664,12 @@ func unknownReason(p Policy, op operator, policyVals []string, kv KeyValue) stri
 			return "a policy value uses a policy variable (${...}), which oidcwhy does not resolve"
 		}
 		if len(pv) > MaxCompareLen {
-			return fmt.Sprintf("a policy value is longer than %d characters", MaxCompareLen)
+			return fmt.Sprintf("a policy value is longer than %d bytes", MaxCompareLen)
 		}
 	}
 	for _, v := range kv.Values {
 		if len(v) > MaxCompareLen {
-			return fmt.Sprintf("the claim value is longer than %d characters", MaxCompareLen)
+			return fmt.Sprintf("the claim value is longer than %d bytes", MaxCompareLen)
 		}
 	}
 	if p.budget.Exhausted() {
