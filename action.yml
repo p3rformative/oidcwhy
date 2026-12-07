@@ -48,9 +48,10 @@ inputs:
   output:
     description: >-
       File to write the report to, relative to the workspace: no absolute
-      path, no ".." component, no symbolic link out of the workspace, no line
-      break. It is replaced only when oidcwhy exits 0 or 1. Empty prints the
-      report to the log instead.
+      path, no ".." component, no line break. The file itself must not be a
+      symbolic link, and no directory in its path may be a symbolic link that
+      leads out of the workspace. It is replaced only when oidcwhy exits 0 or
+      1. Empty prints the report to the log instead.
     required: false
     default: oidcwhy.sarif
   fail-on-findings:
@@ -72,7 +73,7 @@ outputs:
       crashed, was killed, or could not start.
     value: ${{ steps.run.outputs.exit-code }}
   report:
-    description: Path of the report file, when output is set and there was no input error.
+    description: Path of the report file, when output is set and oidcwhy exits 0 or 1.
     value: ${{ steps.run.outputs.report }}
 
 runs:
@@ -137,7 +138,21 @@ runs:
         # output only on exit 0 or 1, so an input error never truncates an
         # existing report. output is checked before oidcwhy runs.
         tmp=""
-        trap '[ -n "$tmp" ] && rm -f -- "$tmp"' EXIT
+        dirfd=""
+        # Remove the temporary report if it was not moved into place. The
+        # directory is reached through a file descriptor opened before oidcwhy
+        # runs, so the temporary file is removed even if its directory was
+        # renamed or replaced by a symbolic link meanwhile.
+        cleanup() {
+          if [ -n "$tmp" ]; then
+            if [ -n "$dirfd" ]; then
+              ( cd "/proc/$$/fd/$dirfd" && rm -f -- "$(basename -- "$tmp")" ) 2>/dev/null
+            fi
+            rm -f -- "$tmp" 2>/dev/null
+          fi
+          return 0
+        }
+        trap cleanup EXIT
         if [ -n "$OIDCWHY_OUTPUT" ]; then
           case "$OIDCWHY_OUTPUT" in
             *$'\n'*|*$'\r'*) fail "output must be one path, without line breaks" ;;
@@ -160,7 +175,13 @@ runs:
             fail "output exists and is not a writable regular file"
           fi
           tmp=$(mktemp -- "$real/.oidcwhy-report.XXXXXX" 2>/dev/null) || fail "cannot create a file in the directory of output"
-          chmod a+r -- "$tmp"
+          exec {dirfd}<"$real" 2>/dev/null || dirfd=""
+          # Keep the mode of an existing report; a new report is readable by all.
+          if [ -f "$target" ]; then
+            chmod --reference="$target" -- "$tmp" 2>/dev/null || chmod a+r -- "$tmp"
+          else
+            chmod a+r -- "$tmp"
+          fi
         fi
 
         bin="$RUNNER_TEMP/oidcwhy-bin/oidcwhy"
