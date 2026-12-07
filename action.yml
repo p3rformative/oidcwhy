@@ -220,7 +220,10 @@ runs:
         case "$code" in
           0) echo "oidcwhy: every checked context is ALLOW" ;;
           1) echo "::warning::oidcwhy: at least one context is DENY or UNKNOWN"
-             [ "$OIDCWHY_FAIL_ON_FINDINGS" = true ] && finished=1; exit 1 ;;
+             if [ "$OIDCWHY_FAIL_ON_FINDINGS" = true ]; then
+               finished=1
+               exit 1
+             fi ;;
           2) echo "::error::oidcwhy: input error (exit 2); see the message above"
              finished=1; exit 2 ;;
           *) echo "::error::oidcwhy: unexpected exit code $code (oidcwhy only exits 0, 1 or 2): it crashed, was killed, or could not start"
