@@ -86,14 +86,20 @@ jobs:
         run: |
           printf 'previous report\n' > keep.sarif
           ln -s "$RUNNER_TEMP" link-out
-          # A policy whose values hold line breaks followed by workflow
-          # commands (synthetic).
+          # A policy whose values hold workflow commands after a line break
+          # (\n), after a carriage return (\r), after a byte order mark
+          # (\ufeff), and the older ##[ form at the start and in the middle
+          # of a line (synthetic).
           cat > inject-policy.json <<'JSON'
           {"Version":"2012-10-17","Statement":[{"Sid":"S","Effect":"Allow",
            "Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},
            "Action":"sts:AssumeRoleWithWebIdentity",
            "Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"x\n::error::injected\r::warning::injected",
-            "token.actions.githubusercontent.com:aud\n  ::notice::injected":"sts.amazonaws.com"}}}]}
+            "token.actions.githubusercontent.com:aud\n  ::notice::injected":"sts.amazonaws.com",
+            "token.actions.githubusercontent.com:job_workflow_ref":"text ##[error]injected-mid",
+            "token.actions.githubusercontent.com:ref":"x\n##[error]injected-start",
+            "token.actions.githubusercontent.com:environment":"x\n\ufeff::error::injected-bom",
+            "token.actions.githubusercontent.com:actor":"x\r\n::error::injected-crlf"}}}]}
           JSON
 
       - name: Shell metacharacters in inputs are passed as plain arguments
@@ -175,6 +181,15 @@ jobs:
           claims: testdata/claims/decoded.json
           output: "first.sarif\nreport=second.sarif"
 
+      - name: Output with a carriage return
+        id: carriage
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: "first.sarif\rsecond.sarif"
+
       - name: Check exit codes and outcomes
         env:
           ALLOW_CODE: ${{ steps.allow.outputs.exit-code }}
@@ -198,6 +213,9 @@ jobs:
           NEWLINE_CODE: ${{ steps.newline.outputs.exit-code }}
           NEWLINE_OUTCOME: ${{ steps.newline.outcome }}
           NEWLINE_REPORT: ${{ steps.newline.outputs.report }}
+          CARRIAGE_CODE: ${{ steps.carriage.outputs.exit-code }}
+          CARRIAGE_OUTCOME: ${{ steps.carriage.outcome }}
+          CARRIAGE_REPORT: ${{ steps.carriage.outputs.report }}
         run: |
           test "$ALLOW_CODE" = 0
           test "$ALLOWFILE_CODE" = 0
@@ -232,10 +250,14 @@ jobs:
           test -z "$NEWLINE_REPORT"
           test ! -e first.sarif
           test ! -e second.sarif
+          test "$CARRIAGE_CODE" = 2
+          test "$CARRIAGE_OUTCOME" = failure
+          test -z "$CARRIAGE_REPORT"
+          test -z "$(find . -maxdepth 1 -name 'first.sarif*' -print -quit)"
           # No temporary report is left behind.
           test -z "$(find . -name '.oidcwhy-report.*' -print -quit)"
 
-      - name: The text report holds no workflow command line
+      - name: The text report holds no workflow command
         run: |
           set +e
           "$RUNNER_TEMP/oidcwhy-bin/oidcwhy" explain --policy inject-policy.json \
@@ -243,8 +265,59 @@ jobs:
             --claims testdata/claims/decoded.json --format text > inject.txt
           test "$?" = 1 || exit 1
           set -e
-          grep -q 'injected' inject.txt
-          if tr '\r' '\n' < inject.txt | grep -nE '^[[:space:]]*(::|##\[)'; then
-            echo "a line of the report is a workflow command"
-            exit 1
-          fi
+          for what in injected-mid injected-start injected-bom injected-crlf; do
+            grep -q "$what" inject.txt
+          done
+          python3 - inject.txt <<'PY'
+          import re, sys
+          data = open(sys.argv[1], encoding="utf-8").read()
+          bad = []
+          # ##[ (the older command form) in any position of any line.
+          if "##[" in data:
+              bad.append("unescaped ##[")
+          # A carriage return would start a new line for the runner.
+          if "\r" in data:
+              bad.append("raw carriage return")
+          # :: at the start of a line, after whitespace or a byte order mark.
+          for line in re.split(r"\r\n|\r|\n", data):
+              if re.match(r"^[\s\ufeff]*::", line):
+                  bad.append("workflow command line: " + line[:60])
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("no workflow command in the report")
+          PY
+
+      - name: An unexpected exit code is not an input error
+        run: |
+          # Run the "Run oidcwhy explain" script of action.yml the way the
+          # runner does (bash -e -o pipefail) with stand-ins for the binary
+          # that exit with codes oidcwhy never uses, or are missing.
+          awk '/^      id: run$/ {f=1} f && /^      run: \|$/ {r=1; next} r { if ($0 ~ /^        / || $0 == "") print substr($0, 9); else exit }' action.yml > run-step.sh
+          test -s run-step.sh
+          for code in 3 126 127 137 143 none; do
+            rt="$(mktemp -d)"
+            mkdir "$rt/oidcwhy-bin"
+            if [ "$code" != none ]; then
+              printf '#!/bin/sh\necho partial report\nexit %s\n' "$code" > "$rt/oidcwhy-bin/oidcwhy"
+              chmod +x "$rt/oidcwhy-bin/oidcwhy"
+            fi
+            printf 'previous report\n' > keep-exit.sarif
+            : > "$rt/github-output"
+            set +e
+            env RUNNER_TEMP="$rt" GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$rt/github-output" \
+              OIDCWHY_POLICY=p OIDCWHY_CLAIMS=c OIDCWHY_FORMAT=sarif OIDCWHY_OUTPUT=keep-exit.sarif \
+              OIDCWHY_FAIL_ON_FINDINGS=true OIDCWHY_WORKFLOWS= OIDCWHY_REPO_FACTS= OIDCWHY_CALLED= \
+              OIDCWHY_REF= OIDCWHY_ROLE_ARN= OIDCWHY_TF_ADDRESS= \
+              bash --noprofile --norc -e -o pipefail run-step.sh > "$rt/log" 2>&1
+            got=$?
+            set -e
+            want="$code"; [ "$code" = none ] && want=127
+            test "$got" = "$want"
+            grep -q "unexpected exit code $want" "$rt/log"
+            ! grep -q "input error" "$rt/log"
+            grep -qx "exit-code=$want" "$rt/github-output"
+            ! grep -q '^report=' "$rt/github-output"
+            test "$(cat keep-exit.sarif)" = "previous report"
+            test -z "$(find . -maxdepth 1 -name '.oidcwhy-report.*' -print -quit)"
+          done
