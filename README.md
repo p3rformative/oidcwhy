@@ -276,7 +276,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: p3rformative/oidcwhy@<commit SHA>
+      - uses: ./   # inside this repository; see the note below
         with:
           policy: trust-policy.json            # or get-role output, or terraform show -json output
           role-arn: arn:aws:iam::123456789012:role/example-deploy
@@ -287,9 +287,9 @@ jobs:
           output: oidcwhy.sarif                 # empty prints the report to the log
 ```
 
-Inputs: `policy` (required), `workflows` (one path per line) with `repo-facts`, or `claims`; `called` (one `USES=FILE` per line), `ref`, `role-arn`, `tf-address`, `format` (default `sarif`), `output` (default `oidcwhy.sarif`), `fail-on-findings` (default `true`: fail the step when any context is DENY or UNKNOWN; an input error always fails it) and `go-version` (default `1.27.x`). Outputs: `exit-code` (0, 1 or 2, as for the command) and `report` (the report path). Inputs reach the script as environment variables and are passed as separate arguments, never interpolated into the script.
+Inputs: `policy` (required), `workflows` (one path per line) with `repo-facts`, or `claims`; `called` (one `USES=FILE` per line), `ref`, `role-arn`, `tf-address`, `format` (default `sarif`), `output` (default `oidcwhy.sarif`), `fail-on-findings` (default `true`: fail the step when any context is DENY or UNKNOWN; an input error always fails it) and `go-version` (default `1.27.x`). Outputs: `exit-code` (0, 1 or 2, as for the command) and `report` (the report path, when `output` is set and there was no input error). `output` must be a path relative to the workspace, on one line, without `..` components and without a symbolic link that leads out of the workspace; the action checks it, and that it can create a file in its directory, before oidcwhy runs, and an invalid `output` is an input error (exit 2). The report is written to a temporary file in the same directory and replaces `output` only when oidcwhy exits 0 or 1, so an input error leaves an existing file unchanged. With `output` empty, the report goes to the log; oidcwhy writes no line there that the runner takes as a workflow command (OUT-004 in [docs/rules.md](docs/rules.md)). Any exit code other than 0, 1 or 2 (for example 126 or 127 if the binary cannot run, or 137 or 143 if it is killed) is reported as an unexpected exit code, not as an input error; the step fails with that code, `exit-code` holds it, and `report` is not set. Inputs reach the script as environment variables and are passed as separate arguments, never interpolated into the script.
 
-Pin the action to a full commit SHA. While this repository is private, other repositories can use the action only if its Actions settings make it accessible to them ([GitHub Docs: sharing actions from a private repository](https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories)). The workflow `.github/workflows/action-test.yml` runs the action on the synthetic fixtures in CI. Uploading the SARIF file to GitHub code scanning (which needs `security-events: write` and `github/codeql-action/upload-sarif`) has not been tested with oidcwhy.
+Pin the action to a full commit SHA. This repository is private: for now the action works only inside this repository, with `uses: ./` (as in `.github/workflows/action-test.yml`). Other repositories cannot use `uses: p3rformative/oidcwhy@<commit SHA>` unless the repository's Actions access settings are changed to share it with them ([GitHub Docs: sharing actions from a private repository](https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories)). The workflow `.github/workflows/action-test.yml` runs the action on the synthetic fixtures in CI. Uploading the SARIF file to GitHub code scanning (which needs `security-events: write` and `github/codeql-action/upload-sarif`) has not been tested with oidcwhy.
 
 ## Limits and non-goals
 

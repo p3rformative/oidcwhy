@@ -47,7 +47,9 @@ inputs:
     default: sarif
   output:
     description: >-
-      File to write the report to, relative to the workspace. Empty prints the
+      File to write the report to, relative to the workspace: no absolute
+      path, no ".." component, no symbolic link out of the workspace, no line
+      break. It is replaced only when oidcwhy exits 0 or 1. Empty prints the
       report to the log instead.
     required: false
     default: oidcwhy.sarif
@@ -64,7 +66,10 @@ inputs:
 
 outputs:
   exit-code:
-    description: "Exit code of oidcwhy explain: 0 all ALLOW, 1 any DENY or UNKNOWN, 2 input error."
+    description: >-
+      Exit code of oidcwhy explain: 0 all ALLOW, 1 any DENY or UNKNOWN, 2 input
+      error (also for an invalid action input). Any other value means oidcwhy
+      crashed, was killed, or could not start.
     value: ${{ steps.run.outputs.exit-code }}
   report:
     description: Path of the report file, when output is set and there was no input error.
@@ -106,6 +111,11 @@ runs:
         # arguments, never interpolated into this script. The runner starts
         # bash with -e; turn it off so the exit code of oidcwhy can be read.
         set +e -u -o pipefail
+        fail() {
+          echo "::error::oidcwhy action: $1"
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          exit 2
+        }
         args=(explain --policy "$OIDCWHY_POLICY" --format "$OIDCWHY_FORMAT")
         while IFS= read -r line; do
           [ -n "$line" ] && args+=(--workflow "$line")
@@ -120,13 +130,46 @@ runs:
         [ -n "$OIDCWHY_TF_ADDRESS" ] && args+=(--tf-address "$OIDCWHY_TF_ADDRESS")
         case "$OIDCWHY_FAIL_ON_FINDINGS" in
           true|false) ;;
-          *) echo "::error::fail-on-findings must be true or false"; exit 2 ;;
+          *) fail "fail-on-findings must be true or false" ;;
         esac
-        bin="$RUNNER_TEMP/oidcwhy-bin/oidcwhy"
+
+        # The report goes to a temporary file next to output and replaces
+        # output only on exit 0 or 1, so an input error never truncates an
+        # existing report. output is checked before oidcwhy runs.
+        tmp=""
+        trap '[ -n "$tmp" ] && rm -f -- "$tmp"' EXIT
         if [ -n "$OIDCWHY_OUTPUT" ]; then
-          "$bin" "${args[@]}" > "$OIDCWHY_OUTPUT"
+          case "$OIDCWHY_OUTPUT" in
+            *$'\n'*|*$'\r'*) fail "output must be one path, without line breaks" ;;
+            /*) fail "output must be a path relative to the workspace" ;;
+          esac
+          case "/$OIDCWHY_OUTPUT/" in
+            */../*) fail "output must not contain .. path components" ;;
+          esac
+          ws=$(cd -- "${GITHUB_WORKSPACE:-.}" && pwd -P) || fail "cannot resolve the workspace"
+          dir=$(dirname -- "$OIDCWHY_OUTPUT")
+          real=$(cd -- "$dir" 2>/dev/null && pwd -P) || fail "the directory of output does not exist"
+          case "$real/" in
+            "$ws"/*) ;;
+            *) fail "output must be inside the workspace (a symbolic link in its path points outside)" ;;
+          esac
+          target="$real/$(basename -- "$OIDCWHY_OUTPUT")"
+          if [ -L "$target" ]; then
+            fail "output is a symbolic link"
+          elif [ -e "$target" ] && { [ ! -f "$target" ] || [ ! -w "$target" ]; }; then
+            fail "output exists and is not a writable regular file"
+          fi
+          tmp=$(mktemp -- "$real/.oidcwhy-report.XXXXXX" 2>/dev/null) || fail "cannot create a file in the directory of output"
+          chmod a+r -- "$tmp"
+        fi
+
+        bin="$RUNNER_TEMP/oidcwhy-bin/oidcwhy"
+        if [ -n "$tmp" ]; then
+          "$bin" "${args[@]}" > "$tmp"
           code=$?
           if [ "$code" -le 1 ]; then
+            mv -f -- "$tmp" "$target" || fail "cannot write output"
+            tmp=""
             echo "report=$OIDCWHY_OUTPUT" >> "$GITHUB_OUTPUT"
           fi
         else
@@ -138,7 +181,9 @@ runs:
           0) echo "oidcwhy: every checked context is ALLOW" ;;
           1) echo "::warning::oidcwhy: at least one context is DENY or UNKNOWN"
              [ "$OIDCWHY_FAIL_ON_FINDINGS" = true ] && exit 1 ;;
-          *) echo "::error::oidcwhy: input error (exit $code); see the message above"
+          2) echo "::error::oidcwhy: input error (exit 2); see the message above"
+             exit 2 ;;
+          *) echo "::error::oidcwhy: unexpected exit code $code (oidcwhy only exits 0, 1 or 2): it crashed, was killed, or could not start"
              exit "$code" ;;
         esac
         exit 0

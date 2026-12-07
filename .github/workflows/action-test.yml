@@ -71,17 +71,180 @@ jobs:
           policy: testdata/policies/does-not-exist.json
           claims: testdata/claims/decoded.json
 
+      - name: ALLOW with fail-on-findings false, JSON to a file
+        id: allowfile
+        uses: ./
+        with:
+          policy: testdata/policies/immutable-any-ref.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          claims: testdata/claims/decoded.json
+          format: json
+          output: allow.json
+          fail-on-findings: "false"
+
+      - name: Prepare files for the output and log checks
+        run: |
+          printf 'previous report\n' > keep.sarif
+          ln -s "$RUNNER_TEMP" link-out
+          # A policy whose values hold line breaks followed by workflow
+          # commands (synthetic).
+          cat > inject-policy.json <<'JSON'
+          {"Version":"2012-10-17","Statement":[{"Sid":"S","Effect":"Allow",
+           "Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},
+           "Action":"sts:AssumeRoleWithWebIdentity",
+           "Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"x\n::error::injected\r::warning::injected",
+            "token.actions.githubusercontent.com:aud\n  ::notice::injected":"sts.amazonaws.com"}}}]}
+          JSON
+
+      - name: Shell metacharacters in inputs are passed as plain arguments
+        id: meta
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: 'arn:aws:iam::123456789012:role/x;touch meta-1;$(touch meta-2)`touch meta-3`'
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          ref: 'refs/heads/main" && touch meta-4 && echo "'
+          output: meta.sarif
+          fail-on-findings: "false"
+
+      - name: Workflow commands in policy values, text to the log
+        id: inject
+        uses: ./
+        with:
+          policy: inject-policy.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          claims: testdata/claims/decoded.json
+          format: text
+          output: ""
+          fail-on-findings: "false"
+
+      - name: An input error does not touch an existing report
+        id: keep
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/does-not-exist.json
+          claims: testdata/claims/decoded.json
+          output: keep.sarif
+
+      - name: Output in a directory that does not exist
+        id: nodir
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: no-such-dir/report.sarif
+
+      - name: Output through a symbolic link out of the workspace
+        id: linkout
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: link-out/report.sarif
+
+      - name: Output with ..
+        id: dotdot
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: testdata/../dotdot.sarif
+
+      - name: Absolute output
+        id: absolute
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: /tmp/absolute.sarif
+
+      - name: Output with a line break
+        id: newline
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: "first.sarif\nreport=second.sarif"
+
       - name: Check exit codes and outcomes
         env:
           ALLOW_CODE: ${{ steps.allow.outputs.exit-code }}
+          ALLOWFILE_CODE: ${{ steps.allowfile.outputs.exit-code }}
+          ALLOWFILE_OUTCOME: ${{ steps.allowfile.outcome }}
+          ALLOWFILE_REPORT: ${{ steps.allowfile.outputs.report }}
           FAILS_CODE: ${{ steps.fails.outputs.exit-code }}
           FAILS_OUTCOME: ${{ steps.fails.outcome }}
           ERROR_CODE: ${{ steps.inputerror.outputs.exit-code }}
           ERROR_OUTCOME: ${{ steps.inputerror.outcome }}
+          META_CODE: ${{ steps.meta.outputs.exit-code }}
+          INJECT_CODE: ${{ steps.inject.outputs.exit-code }}
+          KEEP_CODE: ${{ steps.keep.outputs.exit-code }}
+          KEEP_REPORT: ${{ steps.keep.outputs.report }}
+          NODIR_CODE: ${{ steps.nodir.outputs.exit-code }}
+          NODIR_OUTCOME: ${{ steps.nodir.outcome }}
+          NODIR_REPORT: ${{ steps.nodir.outputs.report }}
+          LINKOUT_CODE: ${{ steps.linkout.outputs.exit-code }}
+          DOTDOT_CODE: ${{ steps.dotdot.outputs.exit-code }}
+          ABSOLUTE_CODE: ${{ steps.absolute.outputs.exit-code }}
+          NEWLINE_CODE: ${{ steps.newline.outputs.exit-code }}
+          NEWLINE_OUTCOME: ${{ steps.newline.outcome }}
+          NEWLINE_REPORT: ${{ steps.newline.outputs.report }}
         run: |
           test "$ALLOW_CODE" = 0
+          test "$ALLOWFILE_CODE" = 0
+          test "$ALLOWFILE_OUTCOME" = success
+          test "$ALLOWFILE_REPORT" = allow.json
+          grep -q '"verdict": "ALLOW"' allow.json
           test "$FAILS_CODE" = 1
           test "$FAILS_OUTCOME" = failure
           test "$ERROR_CODE" = 2
           test "$ERROR_OUTCOME" = failure
           grep -q '"verdict": "DENY"' findings.json
+          # Metacharacters: nothing ran; the role ARN is not a role ARN, so the
+          # result is a finding or an input error, never a shell command.
+          case "$META_CODE" in 1|2) ;; *) exit 1 ;; esac
+          for f in meta-1 meta-2 meta-3 meta-4; do test ! -e "$f"; done
+          test "$INJECT_CODE" = 1
+          test "$KEEP_CODE" = 2
+          test -z "$KEEP_REPORT"
+          test "$(cat keep.sarif)" = "previous report"
+          test "$NODIR_CODE" = 2
+          test "$NODIR_OUTCOME" = failure
+          test -z "$NODIR_REPORT"
+          test ! -e no-such-dir
+          test "$LINKOUT_CODE" = 2
+          test ! -e "$RUNNER_TEMP/report.sarif"
+          test "$DOTDOT_CODE" = 2
+          test ! -e dotdot.sarif
+          test "$ABSOLUTE_CODE" = 2
+          test ! -e /tmp/absolute.sarif
+          test "$NEWLINE_CODE" = 2
+          test "$NEWLINE_OUTCOME" = failure
+          test -z "$NEWLINE_REPORT"
+          test ! -e first.sarif
+          test ! -e second.sarif
+          # No temporary report is left behind.
+          test -z "$(find . -name '.oidcwhy-report.*' -print -quit)"
+
+      - name: The text report holds no workflow command line
+        run: |
+          set +e
+          "$RUNNER_TEMP/oidcwhy-bin/oidcwhy" explain --policy inject-policy.json \
+            --role-arn arn:aws:iam::123456789012:role/example-deploy \
+            --claims testdata/claims/decoded.json --format text > inject.txt
+          test "$?" = 1 || exit 1
+          set -e
+          grep -q 'injected' inject.txt
+          if tr '\r' '\n' < inject.txt | grep -nE '^[[:space:]]*(::|##\[)'; then
+            echo "a line of the report is a workflow command"
+            exit 1
+          fi
