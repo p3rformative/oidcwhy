@@ -15,7 +15,11 @@ concurrency:
 
 jobs:
   action:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,6 +90,12 @@ jobs:
         run: |
           printf 'previous report\n' > keep.sarif
           ln -s "$RUNNER_TEMP" link-out
+          printf 'final target\n' > final-target.txt
+          ln -s final-target.txt final-link.sarif
+          printf 'previous report\n' > mode600.sarif
+          chmod 600 mode600.sarif
+          printf 'previous report\n' > mode664.sarif
+          chmod 664 mode664.sarif
           # A policy whose values hold workflow commands after a line break
           # (\n), after a carriage return (\r), after a byte order mark
           # (\ufeff), and the older ##[ form at the start and in the middle
@@ -253,9 +263,9 @@ jobs:
           test "$CARRIAGE_CODE" = 2
           test "$CARRIAGE_OUTCOME" = failure
           test -z "$CARRIAGE_REPORT"
-          test -z "$(find . -maxdepth 1 -name 'first.sarif*' -print -quit)"
+          test -z "$(find . -maxdepth 1 -name 'first.sarif*' -print | head -n 1)"
           # No temporary report is left behind.
-          test -z "$(find . -name '.oidcwhy-report.*' -print -quit)"
+          test -z "$(find . -name '.oidcwhy-report.*' -print | head -n 1)"
 
       - name: The text report holds no workflow command
         run: |
@@ -302,22 +312,110 @@ jobs:
               printf '#!/bin/sh\necho partial report\nexit %s\n' "$code" > "$rt/oidcwhy-bin/oidcwhy"
               chmod +x "$rt/oidcwhy-bin/oidcwhy"
             fi
-            printf 'previous report\n' > keep-exit.sarif
-            : > "$rt/github-output"
-            set +e
-            env RUNNER_TEMP="$rt" GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$rt/github-output" \
-              OIDCWHY_POLICY=p OIDCWHY_CLAIMS=c OIDCWHY_FORMAT=sarif OIDCWHY_OUTPUT=keep-exit.sarif \
-              OIDCWHY_FAIL_ON_FINDINGS=true OIDCWHY_WORKFLOWS= OIDCWHY_REPO_FACTS= OIDCWHY_CALLED= \
-              OIDCWHY_REF= OIDCWHY_ROLE_ARN= OIDCWHY_TF_ADDRESS= \
-              bash --noprofile --norc -e -o pipefail run-step.sh > "$rt/log" 2>&1
-            got=$?
-            set -e
-            want="$code"; [ "$code" = none ] && want=127
-            test "$got" = "$want"
-            grep -q "unexpected exit code $want" "$rt/log"
-            if grep -q "input error" "$rt/log"; then exit 1; fi
-            grep -qx "exit-code=$want" "$rt/github-output"
-            if grep -q '^report=' "$rt/github-output"; then exit 1; fi
-            test "$(cat keep-exit.sarif)" = "previous report"
-            test -z "$(find . -maxdepth 1 -name '.oidcwhy-report.*' -print -quit)"
+            # Each stand-in runs with output set to a file and with output empty
+            # (the report goes to the log). With output set, the script opens
+            # the directory of output, which failed on bash 3.2 before round 3.
+            for out in keep-exit.sarif ""; do
+              printf 'previous report\n' > keep-exit.sarif
+              : > "$rt/github-output"
+              set +e
+              env RUNNER_TEMP="$rt" GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$rt/github-output" \
+                OIDCWHY_POLICY=p OIDCWHY_CLAIMS=c OIDCWHY_FORMAT=sarif OIDCWHY_OUTPUT="$out" \
+                OIDCWHY_FAIL_ON_FINDINGS=true OIDCWHY_WORKFLOWS= OIDCWHY_REPO_FACTS= OIDCWHY_CALLED= \
+                OIDCWHY_REF= OIDCWHY_ROLE_ARN= OIDCWHY_TF_ADDRESS= \
+                bash --noprofile --norc -e -o pipefail run-step.sh > "$rt/log" 2>&1
+              got=$?
+              set -e
+              want="$code"; [ "$code" = none ] && want=127
+              test "$got" = "$want"
+              grep -q "unexpected exit code $want" "$rt/log"
+              if grep -q "input error" "$rt/log"; then exit 1; fi
+              grep -qx "exit-code=$want" "$rt/github-output"
+              if grep -q '^report=' "$rt/github-output"; then exit 1; fi
+              test "$(cat keep-exit.sarif)" = "previous report"
+              test -z "$(find . -maxdepth 1 -name '.oidcwhy-report.*' -print | head -n 1)"
+            done
           done
+
+      - name: A DENY fails the step when fail-on-findings is true
+        id: denyfails
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: deny-fails.sarif
+          fail-on-findings: "true"
+
+      - name: The DENY step failed and reported exit-code 1
+        env:
+          DENYFAILS_CODE: ${{ steps.denyfails.outputs.exit-code }}
+          DENYFAILS_OUTCOME: ${{ steps.denyfails.outcome }}
+          DENYFAILS_REPORT: ${{ steps.denyfails.outputs.report }}
+        run: |
+          test "$DENYFAILS_OUTCOME" = failure
+          test "$DENYFAILS_CODE" = 1
+          test "$DENYFAILS_REPORT" = deny-fails.sarif
+          diff -u testdata/golden/explain-readme-workflow.sarif deny-fails.sarif
+
+      - name: Output is a symbolic link (final path component)
+        id: finallink
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: final-link.sarif
+          fail-on-findings: "false"
+
+      - name: The report keeps the mode of an existing file (600)
+        id: mode600
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: mode600.sarif
+          fail-on-findings: "false"
+
+      - name: The report keeps the mode of an existing file (664)
+        id: mode664
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: mode664.sarif
+          fail-on-findings: "false"
+
+      - name: Check the symbolic link in the final component and the report modes
+        env:
+          FINALLINK_CODE: ${{ steps.finallink.outputs.exit-code }}
+          FINALLINK_OUTCOME: ${{ steps.finallink.outcome }}
+          FINALLINK_REPORT: ${{ steps.finallink.outputs.report }}
+        run: |
+          bash --version | head -n 1
+          # The permission mode: GNU stat uses -c, BSD/macOS stat uses -f.
+          mode() { stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1"; }
+          # A symbolic link as the output file itself is an input error, and
+          # the file it points to is not written.
+          test "$FINALLINK_CODE" = 2
+          test "$FINALLINK_OUTCOME" = failure
+          test -z "$FINALLINK_REPORT"
+          test -L final-link.sarif
+          test "$(cat final-target.txt)" = "final target"
+          # An existing report keeps its mode; a new report is readable by all.
+          test "$(mode mode600.sarif)" = 600
+          test "$(mode mode664.sarif)" = 664
+          test "$(mode deny.sarif)" = 644
+          test -z "$(find . -name '.oidcwhy-report.*' -print | head -n 1)"
