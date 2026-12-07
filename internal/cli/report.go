@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -84,6 +85,7 @@ type jsonCondition struct {
 	Rule         string     `json:"rule"`
 	Reason       string     `json:"reason,omitempty"`
 	PolicyValues []string   `json:"policy_values,omitempty"`
+	PolicyMore   int        `json:"policy_values_more,omitempty"`
 	Problem      string     `json:"problem,omitempty"`
 	Claim        *jsonClaim `json:"claim,omitempty"`
 	Hint         string     `json:"hint,omitempty"`
@@ -93,6 +95,7 @@ type jsonClaim struct {
 	Name   string   `json:"name,omitempty"`
 	Kind   string   `json:"kind"`
 	Values []string `json:"values,omitempty"`
+	More   int      `json:"values_more,omitempty"`
 	Multi  bool     `json:"multi,omitempty"`
 	Rules  []string `json:"rules,omitempty"`
 	Notes  []string `json:"notes,omitempty"`
@@ -138,38 +141,66 @@ func predicted(c claims.Context, name string) string {
 	return ""
 }
 
+// clipAll clips each string as text output does (EXP-003).
+func clipAll(vals []string) []string {
+	if vals == nil {
+		return nil
+	}
+	out := make([]string, len(vals))
+	for i, v := range vals {
+		out[i] = clip(v)
+	}
+	return out
+}
+
+// clipValues keeps the first MaxShownValues values, each clipped, and says
+// how many it left out (OUT-001).
+func clipValues(vals []string) ([]string, int) {
+	more := 0
+	if len(vals) > MaxShownValues {
+		more = len(vals) - MaxShownValues
+		vals = vals[:MaxShownValues]
+	}
+	return clipAll(vals), more
+}
+
+// toJSONContext builds the output context. Every string copied from the
+// input is clipped to MaxShownChars characters and every value list to
+// MaxShownValues values, as in text output (OUT-001).
 func toJSONContext(p iam.Policy, o explain.Outcome) jsonContext {
 	c := o.Context
 	jc := jsonContext{
-		Workflow: c.Workflow, Job: c.Job, CalledJob: c.CalledJob, Uses: c.Uses, Event: c.Event,
-		Ref: predicted(c, "ref"), Environment: predicted(c, "environment"),
-		IDToken: string(c.IDToken), IDTokenRule: c.IDTokenRule, Notes: c.Notes,
+		Workflow: clip(c.Workflow), Job: clip(c.Job), CalledJob: clip(c.CalledJob), Uses: clip(c.Uses), Event: clip(c.Event),
+		Ref: clip(predicted(c, "ref")), Environment: clip(predicted(c, "environment")),
+		IDToken: clip(string(c.IDToken)), IDTokenRule: c.IDTokenRule, Notes: clipAll(c.Notes),
 	}
 	if o.Result == nil {
 		jc.Verdict, jc.Rule, jc.Reason = "SKIPPED", "EXP-001", o.Skipped
 		return jc
 	}
 	res := o.Result
-	jc.Verdict, jc.Rule, jc.Reason, jc.BudgetExhausted = string(res.Verdict), res.Rule, res.Reason, res.BudgetExhausted
+	jc.Verdict, jc.Rule, jc.Reason, jc.BudgetExhausted = string(res.Verdict), res.Rule, clip(res.Reason), res.BudgetExhausted
 	for _, s := range res.Statements {
 		js := jsonStatement{
-			Index: s.Index, Sid: s.Sid, Effect: s.Effect, Applies: s.Applies, EffectReason: s.EffectReason,
-			Principal:   jsonCheck{Result: s.Principal, Reason: s.PrincipalReason},
-			Action:      jsonCheck{Result: s.Action, Reason: s.ActionReason},
-			Unsupported: s.Unsupported, Notes: s.Notes,
+			Index: s.Index, Sid: clip(s.Sid), Effect: clip(s.Effect), Applies: s.Applies, EffectReason: clip(s.EffectReason),
+			Principal:   jsonCheck{Result: s.Principal, Reason: clip(s.PrincipalReason)},
+			Action:      jsonCheck{Result: s.Action, Reason: clip(s.ActionReason)},
+			Unsupported: clipAll(s.Unsupported), Notes: clipAll(s.Notes),
 		}
 		if s.PrincipalInferred && s.Applies != iam.False {
 			js.Principal.Inferred = true
 			js.Principal.InferenceNote = principalInferenceNote(s.Applies)
 		}
 		for _, cr := range s.Conditions {
+			pv, pmore := clipValues(cr.Values)
 			jcond := jsonCondition{
-				Operator: cr.Operator, Key: cr.Key, Result: cr.Result, Rule: cr.Rule, Reason: cr.Reason,
-				PolicyValues: cr.Values, Problem: cr.Problem, Hint: explain.SubFormatHint(p, cr),
+				Operator: clip(cr.Operator), Key: clip(cr.Key), Result: cr.Result, Rule: cr.Rule, Reason: clip(cr.Reason),
+				PolicyValues: pv, PolicyMore: pmore, Problem: clip(cr.Problem), Hint: clip(explain.SubFormatHint(p, cr)),
 			}
 			if v := cr.Value; v.Kind != "" {
-				jcond.Claim = &jsonClaim{Name: v.Claim, Kind: string(v.Kind), Values: v.Values, Multi: v.Multi,
-					Rules: v.Rules, Notes: v.Notes, Reason: v.Reason}
+				vals, more := clipValues(v.Values)
+				jcond.Claim = &jsonClaim{Name: clip(v.Claim), Kind: string(v.Kind), Values: vals, More: more, Multi: v.Multi,
+					Rules: v.Rules, Notes: clipAll(v.Notes), Reason: clip(v.Reason)}
 			}
 			js.Conditions = append(js.Conditions, jcond)
 		}
@@ -235,9 +266,10 @@ type sarifLog struct {
 }
 
 type sarifRun struct {
-	Tool       sarifTool      `json:"tool"`
-	Results    []sarifResult  `json:"results"`
-	Properties map[string]any `json:"properties,omitempty"`
+	Tool               sarifTool                `json:"tool"`
+	OriginalURIBaseIDs map[string]sarifArtifact `json:"originalUriBaseIds,omitempty"`
+	Results            []sarifResult            `json:"results"`
+	Properties         map[string]any           `json:"properties,omitempty"`
 }
 
 type sarifTool struct {
@@ -287,8 +319,15 @@ type sarifPhysical struct {
 }
 
 type sarifArtifact struct {
-	URI string `json:"uri"`
+	URI         string     `json:"uri,omitempty"`
+	URIBaseID   string     `json:"uriBaseId,omitempty"`
+	Description *sarifText `json:"description,omitempty"`
 }
+
+// srcRoot is the uriBaseId of every relative artifact URI: the directory
+// oidcwhy runs in. Its absolute location is left to the consumer, so the
+// log is the same on every machine (OUT-002).
+const srcRoot = "SRCROOT"
 
 // sarifRules describes the rules a SARIF result can carry: the verdicts
 // that are findings (DENY and UNKNOWN).
@@ -303,17 +342,25 @@ var sarifRules = map[string]sarifRule{
 
 const rulesHelpURI = informationURI + "/blob/main/docs/rules.md"
 
-// artifactURI turns a path as given into a URI reference: relative paths
-// stay relative (with forward slashes), absolute paths become file URIs.
-func artifactURI(p string) string {
-	slash := filepath.ToSlash(p)
-	if filepath.IsAbs(p) {
+// artifactLocation turns a path as given into a URI relative to the
+// directory oidcwhy runs in (SRCROOT), whether the path was given relative or
+// absolute, so the same file gets the same URI and fingerprint either way.
+// Paths outside that directory start with "../". Only when no relative path
+// exists (another Windows drive) is the URI an absolute file URI.
+func artifactLocation(p string) sarifArtifact {
+	if abs, err := filepath.Abs(p); err == nil {
+		if cwd, err := os.Getwd(); err == nil {
+			if rel, err := filepath.Rel(cwd, abs); err == nil {
+				return sarifArtifact{URI: (&url.URL{Path: filepath.ToSlash(rel)}).String(), URIBaseID: srcRoot}
+			}
+		}
+		slash := filepath.ToSlash(abs)
 		if !strings.HasPrefix(slash, "/") {
 			slash = "/" + slash // a Windows drive letter
 		}
-		return (&url.URL{Scheme: "file", Path: slash}).String()
+		return sarifArtifact{URI: (&url.URL{Scheme: "file", Path: slash}).String()}
 	}
-	return (&url.URL{Path: slash}).String()
+	return sarifArtifact{URI: (&url.URL{Path: filepath.ToSlash(p)}).String(), URIBaseID: srcRoot}
 }
 
 func fingerprint(parts ...string) string {
@@ -326,7 +373,7 @@ func fingerprint(parts ...string) string {
 func sarifMessage(r report, o explain.Outcome) string {
 	res := o.Result
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s [%s] %s", res.Verdict, res.Rule, res.Reason)
+	fmt.Fprintf(&b, "%s [%s] %s", res.Verdict, res.Rule, clip(res.Reason))
 	if !r.claims {
 		c := o.Context
 		job := clip(c.Job)
@@ -355,7 +402,7 @@ func sarifMessage(r report, o explain.Outcome) string {
 				return b.String()
 			}
 			shown++
-			fmt.Fprintf(&b, " Statement #%d (%s): %s %s is %s", s.Index, s.Effect, c.Operator, c.Key, triWord(c.Result))
+			fmt.Fprintf(&b, " Statement #%d (%s): %s %s is %s", s.Index, clip(s.Effect), clip(c.Operator), clip(c.Key), triWord(c.Result))
 			if c.Value.Kind != "" {
 				fmt.Fprintf(&b, "; claim %s", claimText(c.Value))
 			}
@@ -407,21 +454,23 @@ func writeSARIF(w io.Writer, r report) {
 			level = "warning"
 		}
 		c := o.Context
-		loc := c.Workflow
+		path := c.Workflow
 		if r.claims {
-			loc = r.policyPath
+			path = r.policyPath
 		}
+		loc := artifactLocation(path)
+		// Strings copied from the input are clipped as in text output.
 		props := map[string]any{"verdict": string(res.Verdict)}
 		if !r.claims {
-			props["workflow"], props["job"], props["event"] = c.Workflow, c.Job, c.Event
+			props["workflow"], props["job"], props["event"] = clip(loc.URI), clip(c.Job), clip(c.Event)
 			if c.CalledJob != "" {
-				props["called_job"] = c.CalledJob
+				props["called_job"] = clip(c.CalledJob)
 			}
 			if v := predicted(c, "ref"); v != "" {
-				props["ref"] = v
+				props["ref"] = clip(v)
 			}
 			if v := predicted(c, "environment"); v != "" {
-				props["environment"] = v
+				props["environment"] = clip(v)
 			}
 		}
 		if res.BudgetExhausted {
@@ -430,15 +479,17 @@ func writeSARIF(w io.Writer, r report) {
 		results = append(results, sarifResult{
 			RuleID: res.Rule, RuleIndex: index[res.Rule], Kind: "fail", Level: level,
 			Message:   sarifText{sarifMessage(r, o)},
-			Locations: []sarifLocation{{sarifPhysical{sarifArtifact{artifactURI(loc)}}}},
-			PartialFingerprints: map[string]string{"oidcwhyContext/v1": fingerprint(res.Rule, c.Workflow, c.Job, c.CalledJob,
-				c.Event, predicted(c, "ref"), predicted(c, "environment"), c.Uses)},
+			Locations: []sarifLocation{{sarifPhysical{loc}}},
+			PartialFingerprints: map[string]string{"oidcwhyContext/v2": fingerprint(res.Rule, loc.URIBaseID, loc.URI, c.Job,
+				c.CalledJob, c.Event, predicted(c, "ref"), predicted(c, "environment"), c.Uses)},
 			Properties: props,
 		})
 	}
 	s := explain.Summarize(r.outs)
 	log := sarifLog{Schema: SARIFSchemaURI, Version: "2.1.0", Runs: []sarifRun{{
-		Tool:    sarifTool{sarifDriver{Name: "oidcwhy", Version: Version, InformationURI: informationURI, Rules: rules}},
+		Tool: sarifTool{sarifDriver{Name: "oidcwhy", Version: Version, InformationURI: informationURI, Rules: rules}},
+		OriginalURIBaseIDs: map[string]sarifArtifact{srcRoot: {Description: &sarifText{
+			"The directory oidcwhy ran in; artifact URIs are relative to it."}}},
 		Results: results,
 		Properties: map[string]any{
 			"oidcwhy": map[string]any{

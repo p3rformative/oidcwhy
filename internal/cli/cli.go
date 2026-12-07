@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -65,12 +66,15 @@ a JWT.
 
 Limits (an input over a limit is an input error, exit 2, unless noted):
   input files    %s MiB each (policy, workflows, repo facts, claims, Terraform output)
+  JSON nesting   32 levels; in Terraform output, 32 for the selected role and its
+                 policy and 512 for the whole file
   trust policy   %s characters, whitespace not counted (IAM's maximum); %d statements
   claims file    %d KiB; %d top-level claims; lists of %d values
   contexts       %s per run
   report         %d MiB for claims, explain and lint; a larger report is not printed (exit 2)
-  text output    each value cut to %d characters and each list to %d values;
-                 the JSON output of claims and explain is not cut
+  output         each value cut to %d characters and each list to %d values, in
+                 text and in the JSON and SARIF of explain (the JSON of claims is
+                 not cut); text shaped like a JWT is printed as (redacted-token-like)
   explain        also stops before evaluating when contexts x policy size is over %s
                  or the comparison cost is over %s steps (docs/rules.md, EXP-003)
   comparisons    a claim or policy value longer than %s bytes is not compared
@@ -182,7 +186,9 @@ func runSub(args []string, stdout, stderr io.Writer) int {
 		}
 		return exitOK
 	}
-	writeText(stdout, facts, ctx, pred)
+	var b bytes.Buffer
+	writeText(&b, facts, ctx, pred)
+	stdout.Write(neutralizeCommands(b.Bytes())) // OUT-004
 	return exitOK
 }
 
