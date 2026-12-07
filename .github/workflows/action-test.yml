@@ -406,7 +406,17 @@ jobs:
         run: |
           bash --version | head -n 1
           # The permission mode: GNU stat uses -c, BSD/macOS stat uses -f.
-          mode() { stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1"; }
+          mode() {
+            m=$(stat -c %a -- "$1" 2>/dev/null) || m=""
+            case "$m" in
+              ''|*[!0-7]*) m=$(stat -f %Lp -- "$1" 2>/dev/null) || m="" ;;
+            esac
+            echo "$m"
+          }
+          echo "final-link.sarif: $(ls -ld final-link.sarif 2>&1)"
+          echo "mode600.sarif: $(ls -l mode600.sarif 2>&1) mode=$(mode mode600.sarif)"
+          echo "mode664.sarif: $(ls -l mode664.sarif 2>&1) mode=$(mode mode664.sarif)"
+          echo "deny.sarif: $(ls -l deny.sarif 2>&1) mode=$(mode deny.sarif)"
           # A symbolic link as the output file itself is an input error, and
           # the file it points to is not written.
           test "$FINALLINK_CODE" = 2

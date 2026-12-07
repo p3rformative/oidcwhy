@@ -193,7 +193,12 @@ runs:
           # Keep the mode of an existing report; a new report is readable by all.
           # stat is GNU (-c) or BSD/macOS (-f).
           if [ -f "$target" ]; then
-            mode=$(stat -c %a -- "$target" 2>/dev/null || stat -f %Lp -- "$target" 2>/dev/null) || mode=""
+            # GNU stat -c prints the octal mode. BSD/macOS stat has no -c and
+            # exits 1; use it only if the GNU form gave no octal number.
+            mode=$(stat -c %a -- "$target" 2>/dev/null) || mode=""
+            case "$mode" in
+              ''|*[!0-7]*) mode=$(stat -f %Lp -- "$target" 2>/dev/null) || mode="" ;;
+            esac
             case "$mode" in
               ''|*[!0-7]*) chmod a+r -- "$tmp" ;;
               *) chmod "$mode" -- "$tmp" || chmod a+r -- "$tmp" ;;
