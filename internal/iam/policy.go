@@ -22,13 +22,17 @@ type Policy struct {
 	Version    string      `json:"version,omitempty"`
 	Statements []Statement `json:"statements"`
 	// RoleARN is the ARN of the role the policy belongs to, from get-role
-	// output (Role.Arn) or --role-arn. Empty when not known (POL-007).
+	// output (Role.Arn), Terraform output (arn) or --role-arn. Empty when not
+	// known (POL-007).
 	RoleARN string `json:"role_arn,omitempty"`
 	// RoleARNRaw is Role.Arn as written in get-role output, valid or not; it
 	// is compared with --role-arn. RoleARNInvalid is set when Role.Arn is
 	// present but is not an IAM role ARN; the account is then unknown.
 	RoleARNRaw     string `json:"-"`
 	RoleARNInvalid bool   `json:"-"`
+	// RoleARNSource names where RoleARNRaw came from, for messages; empty
+	// means Role.Arn in get-role output.
+	RoleARNSource string `json:"-"`
 
 	budget *Budget // glob step budget for one run (EXP-003); see EvaluateWithBudget
 }
@@ -158,6 +162,13 @@ func policyChars(doc map[string]any) int {
 
 // Partitions documented for ARNs: aws, aws-cn, aws-us-gov (POL-007).
 var roleARNPattern = regexp.MustCompile(`^arn:(aws|aws-cn|aws-us-gov):iam::[0-9]{12}:role/\S+$`)
+
+func (p Policy) roleARNSource() string {
+	if p.RoleARNSource != "" {
+		return p.RoleARNSource
+	}
+	return "Role.Arn"
+}
 
 // ValidRoleARN reports whether s looks like an IAM role ARN.
 func ValidRoleARN(s string) bool { return roleARNPattern.MatchString(s) }
@@ -362,7 +373,10 @@ func decodeJSON(data []byte) (any, error) {
 		return nil, errors.New("policy must be JSON (IAM policies are JSON documents)")
 	}
 	v, err := input.DecodeJSONNoDup(trimmed)
+	var deep *input.DepthError
 	switch {
+	case errors.As(err, &deep):
+		return nil, fmt.Errorf("policy JSON is nested more than %d levels deep (IN-002)", deep.Max)
 	case errors.Is(err, input.ErrDuplicateKey):
 		return nil, errors.New("policy JSON has a duplicate key; IAM's handling of duplicate keys is not documented")
 	case err != nil:

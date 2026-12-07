@@ -529,7 +529,7 @@ func TestExplainProviderAccount(t *testing.T) {
 		want string
 	}{
 		{"other account", []string{"--role-arn", roleARN}, 1, "999999999999"},
-		{"no role ARN", nil, 1, "--role-arn [POL-007]"},
+		{"no role ARN", nil, 1, "Terraform output with a known arn [POL-007]"},
 		{"same account", []string{"--role-arn", "arn:aws:iam::999999999999:role/example-deploy"}, 0, "ALLOW [EVAL-004]"},
 	} {
 		code, out, errs := run(append([]string{"explain", "--claims", claimsFile, "--policy", pol}, c.args...)...)

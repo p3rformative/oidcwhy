@@ -23,6 +23,13 @@
           ]
         }
       },
+      "originalUriBaseIds": {
+        "SRCROOT": {
+          "description": {
+            "text": "The directory oidcwhy ran in; artifact URIs are relative to it."
+          }
+        }
+      },
       "results": [
         {
           "ruleId": "EVAL-002",
@@ -36,13 +43,14 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "testdata/terraform/state.json"
+                  "uri": "testdata/terraform/state.json",
+                  "uriBaseId": "SRCROOT"
                 }
               }
             }
           ],
           "partialFingerprints": {
-            "oidcwhyContext/v1": "4c6357781a059db897cd3c1b0c81df7eb5e37be1e5543b6812e77f15e1a2f751"
+            "oidcwhyContext/v2": "df237ead4bc4d1ded5a96e50b0d7ec72c15ec2012b24b2cea9e673d14ae5ad3e"
           },
           "properties": {
             "verdict": "DENY"
