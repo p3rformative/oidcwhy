@@ -45,14 +45,37 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// tokenLike matches the shape of a compact JWS or JWE whatever its payload:
-// a header that starts like base64url JSON ("ey" or "ew"), then at least two
-// more dot-separated base64url segments. It is wider than the input check
-// (IN-001), which also requires a JSON-shaped payload so that file paths are
-// not rejected; here a false match only hides text. The forms it does not
-// match (percent-encoded or replaced dots, a token inside standard base64,
-// the JWS JSON serialization) are listed in OUT-003.
-var tokenLike = regexp.MustCompile(`(^|[^A-Za-z0-9_-])e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_.-]*`)
+// tokenLike matches the shape of a compact JWS or JWE whatever its payload
+// and whatever comes before it: a header that starts like base64 JSON ("ey"
+// or "ew"), then at least two more dot-separated segments in either base64
+// alphabet (base64url or standard, with optional '=' padding). It is wider
+// than the input check (IN-001), which needs a JSON-shaped payload so that
+// file paths are not rejected, and which refuses input before anything is
+// printed; here a false match only hides text in a report. Redaction runs
+// only when a report is printed, after every verdict is decided (OUT-003).
+//
+// A path such as "example-org/new-service/.github/workflows/deploy.yml" has
+// the same shape, with '/' as a path separator. Its segments are ordinary
+// path components made of short words joined by '-' or '_': "new-service",
+// ".github", "workflows", "deploy.yml". A match whose every piece between
+// '/' and '.' is path-like in that sense is kept;
+// any other match is redacted (OUT-003).
+var tokenLike = regexp.MustCompile(`e[yw][A-Za-z0-9_+/=-]{8,}\.[A-Za-z0-9_+/=-]{2,}\.[A-Za-z0-9_+/=.-]*`)
+
+// pathComponent is one component of a path: an optional leading '.', then
+// short alphanumeric words joined by '-' or '_'.
+var pathComponent = regexp.MustCompile(`^\.?[A-Za-z0-9]{1,16}(?:[-_][A-Za-z0-9]{1,16})*$`)
+
+// pathLike reports whether every '/'- and '.'-separated piece of m is a
+// path component.
+func pathLike(m string) bool {
+	for _, piece := range strings.FieldsFunc(m, func(r rune) bool { return r == '/' || r == '.' }) {
+		if !pathComponent.MatchString(piece) {
+			return false
+		}
+	}
+	return true
+}
 
 // RedactedToken replaces token-like text in every report (OUT-003).
 const RedactedToken = "(redacted-token-like)"
@@ -64,7 +87,12 @@ func redactTokenLike(p []byte) []byte {
 	if !bytes.Contains(p, []byte(".")) {
 		return p
 	}
-	return tokenLike.ReplaceAll(p, []byte("${1}"+RedactedToken))
+	return tokenLike.ReplaceAllFunc(p, func(m []byte) []byte {
+		if pathLike(string(m)) {
+			return m
+		}
+		return []byte(RedactedToken)
+	})
 }
 
 // flush writes the buffered report, or reports that it was too large.
@@ -81,22 +109,27 @@ func (c *cappedBuffer) flush(stdout io.Writer) error {
 // neutralizeCommands keeps a report from carrying workflow commands when a
 // GitHub Actions runner reads it (OUT-004). The runner reads stdout line by
 // line, splitting on \n, \r and \r\n, and takes a line that starts with
-// "::" after leading whitespace as a command. Reports end lines with \n only,
-// so a \r can only come from an input value and is written as the two
-// characters \r; a line whose first non-space characters are "::" or "##["
-// gets a backslash in front of them. JSON and SARIF escape \r and never start
-// a line with "::", so this changes only text reports.
+// "::" after leading whitespace as a command. Its older parser looks for
+// "##[" anywhere in a line, so in every "##[" of the report a zero-width
+// space (U+200B) is put between "##" and "[", wherever it is, in text, JSON
+// and SARIF alike. A backslash ("##\[") would not do in JSON and SARIF,
+// where the backslash itself is escaped. Reports end lines with \n only, so a \r can only come from an input value and is written as the two
+// characters \r. A line whose first characters, after leading whitespace and
+// byte order marks (U+FEFF, which Go does not count as whitespace), are "::"
+// gets a backslash in front of them.
 func neutralizeCommands(b []byte) []byte {
 	if !bytes.Contains(b, []byte("\r")) && !bytes.Contains(b, []byte("::")) && !bytes.Contains(b, []byte("##[")) {
 		return b
 	}
 	b = bytes.ReplaceAll(b, []byte("\r"), []byte(`\r`))
+	b = bytes.ReplaceAll(b, []byte("##["), []byte("##\u200b["))
 	var out bytes.Buffer
 	out.Grow(len(b))
 	for _, line := range bytes.SplitAfter(b, []byte("\n")) {
-		rest := bytes.TrimLeftFunc(line, unicode.IsSpace)
-		if bytes.HasPrefix(rest, []byte("::")) || bytes.HasPrefix(rest, []byte("##[")) {
-			out.Write(line[:len(line)-len(rest)])
+		skip := len(line) - len(bytes.TrimLeftFunc(line, isLeadingBlank))
+		rest := line[skip:]
+		if bytes.HasPrefix(rest, []byte("::")) {
+			out.Write(line[:skip])
 			out.WriteByte('\\')
 			out.Write(rest)
 			continue
@@ -105,6 +138,9 @@ func neutralizeCommands(b []byte) []byte {
 	}
 	return out.Bytes()
 }
+
+// isLeadingBlank is whitespace or the byte order mark U+FEFF.
+func isLeadingBlank(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }
 
 // Text output limits (EXP-003): each printed value is cut to MaxShownChars
 // characters and each list to MaxShownValues values.
