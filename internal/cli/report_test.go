@@ -491,6 +491,11 @@ func TestRedactTokenLike(t *testing.T) {
 		"eyJhbGciOiJub25lIn0=.c3ludGhldGljIHBheWxvYWQ.c2ln":                     RedactedToken,
 		"eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.+//+IHN5bnRoZXRpYz4+Pj8/Pw==.c2ln": RedactedToken,
 		"eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.////IHN5bnRoZXRpYw==.c2ln":         RedactedToken,
+		// B-a: a short invented alg gives a short header that starts with eyJ
+		// ({"alg":"x"} is 15 characters, {"alg":"  "} is 16); not a path.
+		"eyJ" + "hbGciOiJ4In0.YQ.":             RedactedToken,
+		"eyJ" + "hbGciOiJ4In0.cGF5bG9hZA.c2ln": RedactedToken,
+		"eyJ" + "hbGciOiAgIn0.YQ.":             RedactedToken,
 		// Paths keep their shape.
 		"example-org/new-service/.github/workflows/deploy.yml@main":                   "example-org/new-service/.github/workflows/deploy.yml@main",
 		"example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2":       "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2",
@@ -540,5 +545,51 @@ func TestReportsCarryNoWorkflowCommands(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// R3-2: sub (text and JSON) goes through OUT-003 and OUT-004 like the other
+// reports.
+func TestSubOutputRedactedAndNeutralized(t *testing.T) {
+	toRoot(t)
+	tok := "eyJ" + "hbGciOiJub25lIiwidHlwIjoiSldUIn0.c3ludGhldGljIHBheWxvYWQ.c2ln"
+	for _, c := range []struct{ flag, value string }{
+		{"--ref", "refs/heads/x##[error]y"},
+		{"--ref", "refs/heads/text ##[warning]mid"},
+		{"--environment", "x-\n##[error]z"},
+		{"--environment", "x-" + tok},
+	} {
+		value := strings.ReplaceAll(c.value, "\\n", "\n")
+		for _, f := range []string{"text", "json"} {
+			code, out, errs := run("sub", "--repo-facts", "testdata/repofacts/new-service-full.yaml", "--event", "push", c.flag, value, "--format", f)
+			if code != 0 {
+				t.Errorf("%s %q %s: exit %d %s", c.flag, c.value, f, code, errs)
+			}
+			if strings.Contains(out, "##[") {
+				t.Errorf("%s %q %s: output contains ##[:\n%s", c.flag, c.value, f, out)
+			}
+			if strings.Contains(out, tok) {
+				t.Errorf("%s %q %s: output contains the token:\n%s", c.flag, c.value, f, out)
+			}
+			if f == "json" {
+				var v any
+				if err := json.Unmarshal([]byte(out), &v); err != nil {
+					t.Errorf("sub json is not valid JSON: %v", err)
+				}
+			}
+		}
+	}
+}
+
+// The output cap counts the bytes after neutralization.
+func TestOutputCapAfterNeutralization(t *testing.T) {
+	old := maxOutput
+	defer func() { maxOutput = old }()
+	c := &cappedBuffer{}
+	c.Write([]byte("a##[b"))
+	maxOutput = c.buf.Len() // fits before neutralization, not after
+	var out bytes.Buffer
+	if err := c.flush(&out); err == nil || out.Len() != 0 {
+		t.Errorf("flush err=%v printed %d bytes, want too-large error and nothing printed", err, out.Len())
 	}
 }

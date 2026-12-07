@@ -173,7 +173,8 @@ func runSub(args []string, stdout, stderr io.Writer) int {
 		return exitInput
 	}
 	if *format == "json" {
-		enc := json.NewEncoder(stdout)
+		var jb bytes.Buffer
+		enc := json.NewEncoder(&jb)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(struct {
 			Repo    string              `json:"repo"`
@@ -183,11 +184,12 @@ func runSub(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "oidcwhy sub:", err)
 			return exitInput
 		}
+		stdout.Write(sanitizeOutput(jb.Bytes())) // OUT-003, OUT-004
 		return exitOK
 	}
 	var b bytes.Buffer
 	writeText(&b, facts, ctx, pred)
-	stdout.Write(neutralizeCommands(b.Bytes())) // OUT-004
+	stdout.Write(sanitizeOutput(b.Bytes())) // OUT-003, OUT-004
 	return exitOK
 }
 
