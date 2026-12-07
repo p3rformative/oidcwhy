@@ -1,11 +1,21 @@
 package iam
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/p3rformative/oidcwhy/internal/input"
 )
+
+// MaxTerraformDepth bounds the nesting of a whole `terraform show -json`
+// file. The file is also capped at 1 MiB (IN-002). The policy document and
+// the selected aws_iam_role resource keep the 32-level limit of every other
+// input (input.MaxJSONDepth); other resources in the file, such as deeply
+// nested WAF rules, only count against this limit (POL-010).
+const MaxTerraformDepth = 512
 
 // ParsePolicyInput parses what --policy accepts: a trust policy document, the
 // output of `aws iam get-role`, or the output of `terraform show -json` for a
@@ -16,9 +26,18 @@ func ParsePolicyInput(data []byte, tfAddress string) (Policy, error) {
 	if err := input.RejectJWT(data); err != nil {
 		return Policy{}, err
 	}
-	v, err := decodeJSON(data)
-	if err != nil {
-		return Policy{}, err
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ParsePolicy(data) // its own error for empty or non-JSON input
+	}
+	v, err := input.DecodeJSONNoDupDepth(trimmed, MaxTerraformDepth)
+	var deep *input.DepthError
+	switch {
+	case errors.As(err, &deep):
+		return Policy{}, fmt.Errorf("the file is nested more than %d levels deep, the limit for a whole "+
+			"terraform show -json file (IN-002)", deep.Max)
+	case err != nil:
+		return ParsePolicy(data) // the same messages as for a policy document
 	}
 	root, _ := v.(map[string]any)
 	if _, ok := root["format_version"]; !ok {
@@ -27,12 +46,19 @@ func ParsePolicyInput(data []byte, tfAddress string) (Policy, error) {
 		}
 		return ParsePolicy(data)
 	}
+	// Escaped tokens only appear after decoding (IN-001).
+	if b, err := json.Marshal(v); err != nil {
+		return Policy{}, errors.New("the Terraform output contains values oidcwhy cannot check")
+	} else if err := input.RejectJWT(b); err != nil {
+		return Policy{}, err
+	}
 	return parseTerraform(root, tfAddress)
 }
 
 type tfRole struct {
-	address string
-	values  map[string]any
+	address  string
+	resource map[string]any
+	values   map[string]any
 }
 
 func parseTerraform(root map[string]any, tfAddress string) (Policy, error) {
@@ -48,15 +74,19 @@ func parseTerraform(root map[string]any, tfAddress string) (Policy, error) {
 		return Policy{}, errors.New("terraform show -json output has neither planned_values nor values")
 	}
 	var roles []tfRole
-	collectRoles(values["root_module"], &roles, 0)
+	collectRoles(values["root_module"], &roles)
 	var role *tfRole
 	switch {
 	case tfAddress != "":
 		for i := range roles {
-			if roles[i].address == tfAddress {
-				role = &roles[i]
-				break
+			if roles[i].address != tfAddress {
+				continue
 			}
+			if role != nil {
+				return Policy{}, errors.New("more than one aws_iam_role in the Terraform output has the address " +
+					"given with --tf-address; resource addresses must be unique")
+			}
+			role = &roles[i]
 		}
 		if role == nil {
 			return Policy{}, errors.New("no managed aws_iam_role in the Terraform output has the address given with --tf-address")
@@ -68,6 +98,10 @@ func parseTerraform(root map[string]any, tfAddress string) (Policy, error) {
 	default:
 		return Policy{}, errors.New("the Terraform output has more than one aws_iam_role; choose one with --tf-address " +
 			"(the resource address, as terraform state list prints it)")
+	}
+	if input.JSONDepth(role.resource) > input.MaxJSONDepth {
+		return Policy{}, fmt.Errorf("the selected aws_iam_role resource is nested more than %d levels deep (IN-002)",
+			input.MaxJSONDepth)
 	}
 	doc, ok := role.values["assume_role_policy"].(string)
 	if !ok || doc == "" {
@@ -88,10 +122,11 @@ func parseTerraform(root map[string]any, tfAddress string) (Policy, error) {
 	}
 	p, err := ParsePolicy([]byte(doc))
 	if err != nil {
-		return Policy{}, err
+		return Policy{}, fmt.Errorf("assume_role_policy: %w", err)
 	}
 	if raw, has := role.values["arn"]; has {
 		a, _ := raw.(string)
+		p.RoleARNSource = "arn in the Terraform output"
 		switch {
 		case ValidRoleARN(a):
 			p.RoleARN, p.RoleARNRaw = a, a
@@ -104,11 +139,11 @@ func parseTerraform(root map[string]any, tfAddress string) (Policy, error) {
 }
 
 // collectRoles walks a values representation module and its child modules
-// for managed aws_iam_role resources. Depth is bounded; input files are at
-// most 1 MiB anyway (IN-002).
-func collectRoles(m any, out *[]tfRole, depth int) {
+// for managed aws_iam_role resources. Recursion is bounded by
+// MaxTerraformDepth, checked while decoding.
+func collectRoles(m any, out *[]tfRole) {
 	mod, ok := m.(map[string]any)
-	if !ok || depth > 100 {
+	if !ok {
 		return
 	}
 	rs, _ := mod["resources"].([]any)
@@ -119,11 +154,11 @@ func collectRoles(m any, out *[]tfRole, depth int) {
 		}
 		addr, _ := res["address"].(string)
 		vals, _ := res["values"].(map[string]any)
-		*out = append(*out, tfRole{address: addr, values: vals})
+		*out = append(*out, tfRole{address: addr, resource: res, values: vals})
 	}
 	children, _ := mod["child_modules"].([]any)
 	for _, c := range children {
-		collectRoles(c, out, depth+1)
+		collectRoles(c, out)
 	}
 }
 

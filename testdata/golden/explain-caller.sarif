@@ -23,6 +23,13 @@
           ]
         }
       },
+      "originalUriBaseIds": {
+        "SRCROOT": {
+          "description": {
+            "text": "The directory oidcwhy ran in; artifact URIs are relative to it."
+          }
+        }
+      },
       "results": [
         {
           "ruleId": "EVAL-003",
@@ -36,13 +43,14 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "testdata/workflows/caller/.github/workflows/call-shared.yml"
+                  "uri": "testdata/workflows/caller/.github/workflows/call-shared.yml",
+                  "uriBaseId": "SRCROOT"
                 }
               }
             }
           ],
           "partialFingerprints": {
-            "oidcwhyContext/v1": "21c50484c0c5bfd80e997265dec425cd4166aef85eab2c59344a58a41d3fcecd"
+            "oidcwhyContext/v2": "2f9ec92a608af36f5b5fee5f031e623f2fd9d244f468aca5fbae640a944d4cd1"
           },
           "properties": {
             "event": "push",
@@ -64,13 +72,14 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "testdata/workflows/caller/.github/workflows/call-shared.yml"
+                  "uri": "testdata/workflows/caller/.github/workflows/call-shared.yml",
+                  "uriBaseId": "SRCROOT"
                 }
               }
             }
           ],
           "partialFingerprints": {
-            "oidcwhyContext/v1": "2764ef9a9b68244c89a028f367c30a6ab17c2fa99167422119502b66649cb45a"
+            "oidcwhyContext/v2": "531b85986da6b4a9cd5d5abb68c854806ea0862121559d9cae15f6c2d6deb04e"
           },
           "properties": {
             "event": "push",

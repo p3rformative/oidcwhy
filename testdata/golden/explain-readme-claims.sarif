@@ -23,6 +23,13 @@
           ]
         }
       },
+      "originalUriBaseIds": {
+        "SRCROOT": {
+          "description": {
+            "text": "The directory oidcwhy ran in; artifact URIs are relative to it."
+          }
+        }
+      },
       "results": [
         {
           "ruleId": "EVAL-001",
@@ -36,13 +43,14 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "testdata/policies/immutable-any-ref.json"
+                  "uri": "testdata/policies/immutable-any-ref.json",
+                  "uriBaseId": "SRCROOT"
                 }
               }
             }
           ],
           "partialFingerprints": {
-            "oidcwhyContext/v1": "7336445d05f9c27b1d98cafef46603cf0b85d3faaab35ed9283b3a2082a2ac07"
+            "oidcwhyContext/v2": "4238a44b6b569a50e8b5ffab63ec2031d86e1908a1c9c6448131d450323e137a"
           },
           "properties": {
             "verdict": "DENY"
