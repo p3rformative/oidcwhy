@@ -315,9 +315,9 @@ jobs:
             want="$code"; [ "$code" = none ] && want=127
             test "$got" = "$want"
             grep -q "unexpected exit code $want" "$rt/log"
-            ! grep -q "input error" "$rt/log"
+            if grep -q "input error" "$rt/log"; then exit 1; fi
             grep -qx "exit-code=$want" "$rt/github-output"
-            ! grep -q '^report=' "$rt/github-output"
+            if grep -q '^report=' "$rt/github-output"; then exit 1; fi
             test "$(cat keep-exit.sarif)" = "previous report"
             test -z "$(find . -maxdepth 1 -name '.oidcwhy-report.*' -print -quit)"
           done
