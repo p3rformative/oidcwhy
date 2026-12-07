@@ -481,7 +481,20 @@ func TestRedactTokenLike(t *testing.T) {
 		"testdata/workflows/aws-deploy.yml":                "testdata/workflows/aws-deploy.yml",
 		"token.actions.githubusercontent.com:sub":          "token.actions.githubusercontent.com:sub",
 		"repo:example-org/new-service:ref:refs/heads/main": "repo:example-org/new-service:ref:refs/heads/main",
-		"theyJhbGciOiJub25lIn0.c3ludGhldGlj.c2ln":          "theyJhbGciOiJub25lIn0.c3ludGhldGlj.c2ln",
+		// N-1: a token glued to a letter, digit, '_' or '-' on the left.
+		"theyJhbGciOiJub25lIn0.c3ludGhldGlj.c2ln":           "th" + RedactedToken,
+		"x-" + "eyJ" + "hbGciOiJub25lIn0.c3ludGhldGlj.c2ln": "x-" + RedactedToken,
+		"StringLikeeyJhbGciOiJub25lIn0.c3ludGhldGlj.c2ln":   "StringLike" + RedactedToken,
+		"9" + "eyJ" + "hbGciOiJub25lIn0.c3ludGhldGlj.c2ln":  "9" + RedactedToken,
+		"_" + "eyJ" + "hbGciOiJub25lIn0.c3ludGhldGlj.c2ln":  "_" + RedactedToken,
+		// N-2: standard base64 ('+', '/', padding '=').
+		"eyJhbGciOiJub25lIn0=.c3ludGhldGljIHBheWxvYWQ.c2ln":                     RedactedToken,
+		"eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.+//+IHN5bnRoZXRpYz4+Pj8/Pw==.c2ln": RedactedToken,
+		"eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.////IHN5bnRoZXRpYw==.c2ln":         RedactedToken,
+		// Paths keep their shape.
+		"example-org/new-service/.github/workflows/deploy.yml@main":                   "example-org/new-service/.github/workflows/deploy.yml@main",
+		"example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2":       "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2",
+		"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
 	} {
 		if got := string(redactTokenLike([]byte(in))); got != want {
 			t.Errorf("redact(%q) = %q, want %q", in, got, want)
@@ -495,7 +508,8 @@ func TestRedactTokenLike(t *testing.T) {
 func TestReportsCarryNoWorkflowCommands(t *testing.T) {
 	toRoot(t)
 	const provider = `{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}`
-	for _, inj := range []string{`\n::warning::x`, `\r::warning::x`, `\r\n  ::error file=a::x`, `\n##[warning]x`, "\\u2003\\n\\u00a0::notice::x"} {
+	for _, inj := range []string{`\n::warning::x`, `\r::warning::x`, `\r\n  ::error file=a::x`, `\n##[warning]x`, "\\u2003\\n\\u00a0::notice::x",
+		`\n\ufeff::error::bom`, `text ##[error]mid`, `\ufeff##[warning]bom`} {
 		pol := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":[{"Sid":"S","Effect":"Allow","Principal":`+provider+
 			`,"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"x`+inj+
 			`","token.actions.githubusercontent.com:workflow_ref`+inj+`":"y"}}}]}`)
@@ -512,12 +526,16 @@ func TestReportsCarryNoWorkflowCommands(t *testing.T) {
 				t.Errorf("%q %v: exit 2 %q", inj, args[:2], errs)
 				continue
 			}
-			if !regexp.MustCompile(`\\::|\\##\[|\\r|not shown`).MatchString(out) {
+			if !regexp.MustCompile(`\\::|##\x{200b}\[|\\r|not shown`).MatchString(out) {
 				t.Errorf("%q %v: the injected text is not in the report at all:\n%s", inj, args[:2], out)
 			}
+			// The old parser of the runner finds "##[" anywhere in a line.
+			if strings.Contains(out, "##[") || strings.Contains(errs, "##[") {
+				t.Errorf("%q %v: output contains ##[:\n%s%s", inj, args[:2], out, errs)
+			}
 			for _, line := range regexp.MustCompile(`\r\n|\r|\n`).Split(out, -1) {
-				rest := strings.TrimLeftFunc(line, unicode.IsSpace)
-				if strings.HasPrefix(rest, "::") || strings.HasPrefix(rest, "##[") {
+				rest := strings.TrimLeftFunc(line, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+				if strings.HasPrefix(rest, "::") {
 					t.Errorf("%q %v: workflow command line %q", inj, args[:2], line)
 				}
 			}
