@@ -189,10 +189,14 @@ runs:
             fail "output exists and is not a writable regular file"
           fi
           tmp=$(mktemp -- "$real/.oidcwhy-report.XXXXXX" 2>/dev/null) || fail "cannot create a file in the directory of output"
-          exec 9<"$real" 2>/dev/null || true
+          # The braces keep "2>/dev/null" local to this line: on "exec" with
+          # no command, a redirection applies to the shell itself, and stderr
+          # would stay discarded for the rest of the script.
+          { exec 9<"$real"; } 2>/dev/null || true
           # Keep the mode of an existing report; a new report is readable by all.
           # The mode is read from "ls -ld", whose permission string is the
           # same on Linux and macOS (GNU stat uses -c, BSD stat -f).
+          # OIDCWHY_DEBUG_MODE is for debugging in CI only.
           if [ -f "$target" ]; then
             perms=$(ls -ld -- "$target" 2>/dev/null) || perms=""
             perms=${perms%% *}
@@ -209,10 +213,17 @@ runs:
                   mode="$mode$d"
                 done ;;
             esac
+            if [ -n "${OIDCWHY_DEBUG_MODE:-}" ]; then
+              echo "debug: target ls: $(ls -ld -- "$target" 2>&1 | od -c | head -n 2 | tr '\n' ' ')"
+              echo "debug: perms=[$perms] mode=[$mode] tmp before: $(ls -l -- "$tmp" 2>&1)"
+            fi
             case "$mode" in
-              0[0-7][0-7][0-7]) chmod "$mode" -- "$tmp" || chmod a+r -- "$tmp" ;;
-              *) chmod a+r -- "$tmp" ;;
+              0[0-7][0-7][0-7]) chmod "$mode" -- "$tmp"; crc=$?; [ "$crc" = 0 ] || chmod a+r -- "$tmp" ;;
+              *) crc=none; chmod a+r -- "$tmp" ;;
             esac
+            if [ -n "${OIDCWHY_DEBUG_MODE:-}" ]; then
+              echo "debug: chmod rc=$crc tmp after: $(ls -l -- "$tmp" 2>&1)"
+            fi
           else
             chmod a+r -- "$tmp"
           fi
