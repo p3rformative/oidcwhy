@@ -191,17 +191,27 @@ runs:
           tmp=$(mktemp -- "$real/.oidcwhy-report.XXXXXX" 2>/dev/null) || fail "cannot create a file in the directory of output"
           exec 9<"$real" 2>/dev/null || true
           # Keep the mode of an existing report; a new report is readable by all.
-          # stat is GNU (-c) or BSD/macOS (-f).
+          # The mode is read from "ls -ld", whose permission string is the
+          # same on Linux and macOS (GNU stat uses -c, BSD stat -f).
           if [ -f "$target" ]; then
-            # GNU stat -c prints the octal mode. BSD/macOS stat has no -c and
-            # exits 1; use it only if the GNU form gave no octal number.
-            mode=$(stat -c %a -- "$target" 2>/dev/null) || mode=""
-            case "$mode" in
-              ''|*[!0-7]*) mode=$(stat -f %Lp -- "$target" 2>/dev/null) || mode="" ;;
+            perms=$(ls -ld -- "$target" 2>/dev/null) || perms=""
+            perms=${perms%% *}
+            mode=""
+            case "$perms" in
+              -[r-][w-][x-][r-][w-][x-][r-][w-][x-]*)
+                mode=0
+                for i in 1 2 3; do
+                  d=0
+                  b=$(( 3 * i - 2 ))
+                  [ "${perms:$b:1}" = r ] && d=$(( d + 4 ))
+                  [ "${perms:$(( b + 1 )):1}" = w ] && d=$(( d + 2 ))
+                  [ "${perms:$(( b + 2 )):1}" = x ] && d=$(( d + 1 ))
+                  mode="$mode$d"
+                done ;;
             esac
             case "$mode" in
-              ''|*[!0-7]*) chmod a+r -- "$tmp" ;;
-              *) chmod "$mode" -- "$tmp" || chmod a+r -- "$tmp" ;;
+              0[0-7][0-7][0-7]) chmod "$mode" -- "$tmp" || chmod a+r -- "$tmp" ;;
+              *) chmod a+r -- "$tmp" ;;
             esac
           else
             chmod a+r -- "$tmp"
