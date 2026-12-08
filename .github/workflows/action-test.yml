@@ -398,37 +398,12 @@ jobs:
           output: mode664.sarif
           fail-on-findings: "false"
 
-      - name: Debug the mode of an existing report (temporary)
-        if: always()
-        run: |
-          awk '/^      id: run$/ {f=1} f && /^      run: \|$/ {r=1; next} r { if ($0 ~ /^        / || $0 == "") print substr($0, 9); else exit }' action.yml > run-step.sh
-          test -s run-step.sh
-          for m in 600 664; do
-            printf 'previous report\n' > "dbg$m.sarif"
-            chmod "$m" "dbg$m.sarif"
-            python3 -c 'import os,sys,stat; st=os.lstat(sys.argv[1]); print("before", sys.argv[1], oct(stat.S_IMODE(st.st_mode)), "flags=", getattr(st, "st_flags", None))' "dbg$m.sarif"
-            : > "$RUNNER_TEMP/github-output"
-            set +e
-            env RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$RUNNER_TEMP/github-output" OIDCWHY_DEBUG_MODE=1 \
-              OIDCWHY_POLICY=testdata/policies/legacy-sub.json OIDCWHY_ROLE_ARN=arn:aws:iam::123456789012:role/example-deploy \
-              OIDCWHY_WORKFLOWS=testdata/workflows/readme/.github/workflows/deploy.yml \
-              OIDCWHY_REPO_FACTS=testdata/repofacts/new-service-full.yaml OIDCWHY_FORMAT=sarif OIDCWHY_OUTPUT="dbg$m.sarif" \
-              OIDCWHY_FAIL_ON_FINDINGS=false OIDCWHY_CALLED= OIDCWHY_CLAIMS= OIDCWHY_REF= OIDCWHY_TF_ADDRESS= \
-              bash --noprofile --norc -e -o pipefail run-step.sh
-            echo "script rc=$?"
-            set -e
-            python3 -c 'import os,sys,stat; st=os.lstat(sys.argv[1]); print("after", sys.argv[1], oct(stat.S_IMODE(st.st_mode)), "flags=", getattr(st, "st_flags", None))' "dbg$m.sarif"
-          done
-          umask
-
-
       - name: Check the symbolic link in the final component and the report modes
         env:
           FINALLINK_CODE: ${{ steps.finallink.outputs.exit-code }}
           FINALLINK_OUTCOME: ${{ steps.finallink.outcome }}
           FINALLINK_REPORT: ${{ steps.finallink.outputs.report }}
         run: |
-          bash --version | head -n 1
           # The permission mode from the permission string of "ls -ld",
           # which is the same on Linux and macOS.
           mode() {
@@ -449,10 +424,6 @@ jobs:
             done
             echo "$out"
           }
-          echo "final-link.sarif: $(ls -ld final-link.sarif 2>&1)"
-          echo "mode600.sarif: $(ls -l mode600.sarif 2>&1) mode=$(mode mode600.sarif)"
-          echo "mode664.sarif: $(ls -l mode664.sarif 2>&1) mode=$(mode mode664.sarif)"
-          echo "deny.sarif: $(ls -l deny.sarif 2>&1) mode=$(mode deny.sarif)"
           # A symbolic link as the output file itself is an input error, and
           # the file it points to is not written.
           test "$FINALLINK_CODE" = 2
