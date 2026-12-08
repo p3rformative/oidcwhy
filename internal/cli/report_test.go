@@ -495,7 +495,7 @@ func TestRedactTokenLike(t *testing.T) {
 		// ({"alg":"x"} is 15 characters, {"alg":"  "} is 16); not a path.
 		"eyJ" + "hbGciOiJ4In0.YQ.":             RedactedToken,
 		"eyJ" + "hbGciOiJ4In0.cGF5bG9hZA.c2ln": RedactedToken,
-		"eyJ" + "hbGciOiAgIn0.YQ.":             RedactedToken,
+		"eyJ" + "hbGciOiIgICJ9.YQ.":             RedactedToken,
 		// Paths keep their shape.
 		"example-org/new-service/.github/workflows/deploy.yml@main":                   "example-org/new-service/.github/workflows/deploy.yml@main",
 		"example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2":       "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2",
