@@ -1,0 +1,109 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "oidcwhy",
+          "version": "0.0.0-dev",
+          "informationUri": "https://github.com/p3rformative/oidcwhy",
+          "rules": [
+            {
+              "id": "EVAL-003",
+              "name": "Unknown",
+              "shortDescription": {
+                "text": "The verdict cannot be decided offline; it is not ALLOW."
+              },
+              "helpUri": "https://github.com/p3rformative/oidcwhy/blob/main/docs/rules.md",
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            }
+          ]
+        }
+      },
+      "originalUriBaseIds": {
+        "SRCROOT": {
+          "description": {
+            "text": "The directory oidcwhy ran in; artifact URIs are relative to it."
+          }
+        }
+      },
+      "results": [
+        {
+          "ruleId": "EVAL-003",
+          "ruleIndex": 0,
+          "kind": "fail",
+          "level": "warning",
+          "message": {
+            "text": "UNKNOWN [EVAL-003] Deny statement #2 may apply; whether it does is unknown, so the result cannot be ALLOW. Context: job deploy-local, event push, ref refs/heads/main. Statement #1 (Allow): StringEquals token.actions.githubusercontent.com:aud is UNKNOWN; claim UNKNOWN [AUD-002]; policy sts.amazonaws.com. Statement #1 (Allow): StringLike token.actions.githubusercontent.com:sub is UNKNOWN; claim UNKNOWN [SFX-001]; policy repo:example-org@1001/new-service@3003:*. Statement #2 (Deny): StringLike token.actions.githubusercontent.com:sub is UNKNOWN; claim UNKNOWN [SFX-001]; policy *:pull_request."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "testdata/workflows/caller/.github/workflows/call-shared.yml",
+                  "uriBaseId": "SRCROOT"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "oidcwhyContext/v2": "2f9ec92a608af36f5b5fee5f031e623f2fd9d244f468aca5fbae640a944d4cd1"
+          },
+          "properties": {
+            "event": "push",
+            "job": "deploy-local",
+            "ref": "refs/heads/main",
+            "verdict": "UNKNOWN",
+            "workflow": "testdata/workflows/caller/.github/workflows/call-shared.yml"
+          }
+        },
+        {
+          "ruleId": "EVAL-003",
+          "ruleIndex": 0,
+          "kind": "fail",
+          "level": "warning",
+          "message": {
+            "text": "UNKNOWN [EVAL-003] Deny statement #2 may apply; whether it does is unknown, so the result cannot be ALLOW. Context: job deploy-pinned, event push, ref refs/heads/main. Statement #1 (Allow): StringEquals token.actions.githubusercontent.com:aud is UNKNOWN; claim UNKNOWN [AUD-002]; policy sts.amazonaws.com. Statement #1 (Allow): StringLike token.actions.githubusercontent.com:sub is UNKNOWN; claim UNKNOWN [SFX-001]; policy repo:example-org@1001/new-service@3003:*. Statement #2 (Deny): StringLike token.actions.githubusercontent.com:sub is UNKNOWN; claim UNKNOWN [SFX-001]; policy *:pull_request."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "testdata/workflows/caller/.github/workflows/call-shared.yml",
+                  "uriBaseId": "SRCROOT"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "oidcwhyContext/v2": "531b85986da6b4a9cd5d5abb68c854806ea0862121559d9cae15f6c2d6deb04e"
+          },
+          "properties": {
+            "event": "push",
+            "job": "deploy-pinned",
+            "ref": "refs/heads/main",
+            "verdict": "UNKNOWN",
+            "workflow": "testdata/workflows/caller/.github/workflows/call-shared.yml"
+          }
+        }
+      ],
+      "properties": {
+        "oidcwhy": {
+          "input": "workflows",
+          "scope": "trust policy only. The OIDC provider's audience list, SCPs, RCPs and other policy types are not checked [EXP-002]",
+          "summary": {
+            "contexts": 4,
+            "allow": 1,
+            "deny": 0,
+            "unknown": 2,
+            "skipped": 1,
+            "budget_exhausted": 0
+          }
+        }
+      }
+    }
+  ]
+}

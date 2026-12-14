@@ -92,8 +92,8 @@ func TestCompareBudgetBoundsWorstCaseTime(t *testing.T) {
 	if err != nil || r.Verdict != iam.Deny {
 		t.Fatalf("got %v %v", r.Verdict, err)
 	}
-	if d > 2*time.Second || mem > 64<<20 {
-		t.Fatalf("worst case under budget took %v and %d bytes", d, mem)
+	if d > worstCaseTimeLimit || mem > 64<<20 {
+		t.Fatalf("worst case under budget took %v (limit %v, race detector: %v) and %d bytes", d, worstCaseTimeLimit, raceEnabled, mem)
 	}
 }
 

@@ -95,18 +95,54 @@ func claimsTo(args []string, stdout, realStdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if *format == "json" {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(struct {
-			Repo     string           `json:"repo"`
-			Contexts []claims.Context `json:"contexts"`
-		}{facts.Owner + "/" + facts.Repo, ctxs}); err != nil {
+		if err := writeClaimsJSON(stdout, facts.Owner+"/"+facts.Repo, ctxs); err != nil {
 			return fail(err)
 		}
 		return exitOK
 	}
 	writeClaimsText(stdout, ctxs)
 	return exitOK
+}
+
+// writeClaimsJSON writes the same bytes as json.Encoder with a two-space
+// indent, one context at a time, and stops at the first write error. With a
+// cappedBuffer that is the output cap, so a report over the cap is never
+// built whole in memory (B4).
+func writeClaimsJSON(w io.Writer, repo string, ctxs []claims.Context) error {
+	r, err := json.Marshal(repo)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "{\n  \"repo\": %s,\n  \"contexts\": ", r); err != nil {
+		return err
+	}
+	switch {
+	case ctxs == nil:
+		_, err = io.WriteString(w, "null")
+	case len(ctxs) == 0:
+		_, err = io.WriteString(w, "[]")
+	default:
+		_, err = io.WriteString(w, "[\n")
+		for i := 0; err == nil && i < len(ctxs); i++ {
+			var b []byte
+			if b, err = json.MarshalIndent(ctxs[i], "    ", "  "); err != nil {
+				break
+			}
+			sep := ",\n"
+			if i == len(ctxs)-1 {
+				sep = "\n"
+			}
+			_, err = io.WriteString(w, "    "+string(b)+sep)
+		}
+		if err == nil {
+			_, err = io.WriteString(w, "  ]")
+		}
+	}
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, "\n}\n")
+	return err
 }
 
 func writeClaimsText(w io.Writer, ctxs []claims.Context) {

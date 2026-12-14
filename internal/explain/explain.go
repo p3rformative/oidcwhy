@@ -4,8 +4,10 @@
 package explain
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 
 	"github.com/p3rformative/oidcwhy/internal/claims"
 	"github.com/p3rformative/oidcwhy/internal/iam"
@@ -26,9 +28,40 @@ var ErrTooMuchWork = fmt.Errorf("the workflows and policy would need more than %
 // (EXP-003). Long patterns against long claim values cost len×len each.
 const MaxCompareSteps = 50_000_000
 
-// ErrTooCostly is returned when the comparison cost exceeds MaxCompareSteps.
-var ErrTooCostly = fmt.Errorf("the policy values and claim values are too long to compare within %d steps; "+
-	"use shorter values or fewer workflows", MaxCompareSteps)
+// ErrTooCostly is returned, wrapped in a *CostError, when the comparison cost
+// exceeds MaxCompareSteps. The budget fails closed: nothing is evaluated and
+// the exit code is 2 (EXP-003).
+var ErrTooCostly = errors.New("comparison budget exceeded")
+
+// CostError says how far the run got before the comparison budget ran out.
+// Its message holds counts only, never input.
+type CostError struct {
+	// Contexts is the number of contexts that would be evaluated, or 0 for
+	// --claims. Fit is how many of them fit in the budget, in input order.
+	Contexts, Fit int
+}
+
+func (e *CostError) Error() string {
+	if e.Contexts == 0 {
+		return fmt.Sprintf("comparing these decoded claims with the policy could take more than %s steps, "+
+			"the comparison limit (EXP-003); shorten the longest policy values or claim values", thousands(MaxCompareSteps))
+	}
+	return fmt.Sprintf("comparing the policy with %s job contexts could take more than %s steps, the comparison "+
+		"limit (EXP-003); only the first %s contexts fit. Pass fewer --workflow files, or split the run so each "+
+		"covers fewer jobs, triggers, branches or environments; shortening the longest policy values also helps",
+		thousands(e.Contexts), thousands(MaxCompareSteps), thousands(e.Fit))
+}
+
+// Is makes errors.Is(err, ErrTooCostly) true.
+func (e *CostError) Is(target error) bool { return target == ErrTooCostly }
+
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
 
 // Outcome of one context.
 type Outcome struct {
@@ -52,15 +85,16 @@ func Contexts(p iam.Policy, ctxs []claims.Context) ([]Outcome, error) {
 	if w := p.Weight(); w > 0 && n > MaxWork/w {
 		return nil, ErrTooMuchWork
 	}
-	steps := 0
+	steps, fit := 0, 0
 	for i := range out {
 		if out[i].Skipped != "" {
 			continue
 		}
 		steps += p.Cost(contextRequest{out[i].Context}, MaxCompareSteps-steps)
 		if steps > MaxCompareSteps {
-			return nil, ErrTooCostly
+			return nil, &CostError{Contexts: n, Fit: fit}
 		}
+		fit++
 	}
 	budget := iam.NewBudget(iam.DefaultGlobSteps) // one for the whole run
 	for i := range out {
@@ -121,7 +155,7 @@ func (r contextRequest) Key(name string) iam.KeyValue {
 func Claims(p iam.Policy, c input.Claims) (iam.Result, error) {
 	req := claimsRequest{c}
 	if p.Cost(req, MaxCompareSteps) > MaxCompareSteps {
-		return iam.Result{}, ErrTooCostly
+		return iam.Result{}, &CostError{}
 	}
 	return iam.EvaluateWithBudget(p, req, iam.NewBudget(iam.DefaultGlobSteps)), nil
 }

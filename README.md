@@ -14,14 +14,14 @@ What exists today:
 
 - `oidcwhy sub` predicts the default `sub` claim for one job context. It covers both the legacy and the immutable format, as well as `%3A` encoding.
 - `oidcwhy claims` reads workflow files and predicts a documented subset of the OIDC claims for each job × trigger × environment × ref, including jobs in reusable workflows. Anything the docs do not back is reported as `UNKNOWN`.
-- `oidcwhy explain` checks those claims, or decoded claims you pass with `--claims`, against an IAM trust policy. For each job context it prints ALLOW, DENY, or UNKNOWN, and which condition does not match and why. It evaluates a documented subset of IAM; anything outside it is `UNKNOWN`, never ALLOW.
+- `oidcwhy explain` checks those claims, or decoded claims you pass with `--claims`, against an IAM trust policy. For each job context it prints ALLOW, DENY, or UNKNOWN, and which condition does not match and why, as text, JSON or SARIF 2.1.0. It evaluates a documented subset of IAM; anything outside it is `UNKNOWN`, never ALLOW.
 - `oidcwhy lint` warns about trust-policy conditions on claims AWS does not list for GitHub (`workflow_ref`, `repo_property_*`, others) and about jobs that run on `pull_request_target` and have, or may have, `id-token: write`. According to GitHub's changelog of 2 November 2026, GitHub blocks that event by default in public repositories from 2 December 2026.
-- Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (JSON) that reject compact JWTs (see [limits](#limits-and-non-goals) for the forms they do not detect).
+- Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (a policy document, `aws iam get-role` output, or `terraform show -json` output) that reject compact JWTs (see [limits](#limits-and-non-goals) for the forms they do not detect).
 - Tests built on synthetic fixtures and on the examples in GitHub's documentation.
 
 Attribution for quoted GitHub Docs and AWS documentation wording: see [docs/rules.md](docs/rules.md#attribution).
 
-JSON and SARIF reports for `explain` and the GitHub Action are planned. Everything below labeled *planned* does not run yet.
+The GitHub Action is planned. Everything below labeled *planned* does not run yet.
 
 ## The problem
 
@@ -71,14 +71,14 @@ claim prediction per job × trigger × environment × ref   (sub, aud, job_workf
 evaluator for a documented subset of IAM conditions      (UNKNOWN when unsupported, never ALLOW)
         │
         ▼
-report: text (JSON and SARIF planned)
+report: text, JSON or SARIF
 ```
 
-- **Offline.** oidcwhy makes no network calls and does not need AWS or GitHub credentials. The command-line inputs are local files (repo facts and decoded claims in JSON or YAML, workflow YAML, and the trust policy in JSON) and flags.
+- **Offline.** oidcwhy makes no network calls and does not need AWS or GitHub credentials. The command-line inputs are local files (repo facts and decoded claims in JSON or YAML, workflow YAML, and the trust policy as JSON, including `terraform show -json` output) and flags.
 - **Deterministic.** There is no LLM in the verdict. The same input always gives the same output.
 - **Sourced.** Every rule cites GitHub or AWS documentation in [docs/rules.md](docs/rules.md).
 
-All three stages exist today. `explain` prints text; JSON and SARIF reports for `explain` are planned (`sub` and `claims` already print JSON).
+All three stages exist today. `explain` prints text, JSON (`--format json`) or SARIF 2.1.0 (`--format sarif`); `sub` and `claims` print text or JSON.
 
 ## Installation
 
@@ -103,9 +103,13 @@ go build -o oidcwhy.exe ./cmd/oidcwhy
 
 # Diagnose one real failure from decoded claims (JSON or YAML), not from a token.
 .\oidcwhy.exe explain --claims claims.json --policy trust-policy.json --role-arn arn:aws:iam::123456789012:role/example-deploy
+
+# Read the trust policy from Terraform output, and print SARIF 2.1.0.
+terraform show -json > tf.json
+.\oidcwhy.exe explain --workflow .github\workflows\deploy.yml --policy tf.json --tf-address aws_iam_role.deploy --repo-facts repo.yaml --format sarif
 ```
 
-`--policy` takes the trust policy document, or the output of `aws iam get-role`. If `AssumeRolePolicyDocument` arrives as a string (for example URL-encoded JSON) instead of a JSON object, oidcwhy rejects the file with exit 2; decode it and pass the policy document itself. The provider ARN's partition and account must match the role's, so pass the role's ARN with `--role-arn`, or use the get-role output, which carries it in `Role.Arn`; without it the principal is UNKNOWN, so the verdict cannot be ALLOW. A policy document longer than IAM's maximum of 8,192 characters (whitespace not counted), or a claims file larger than 64 KiB, is rejected with exit 2. `explain` accepts the same `--called` and `--ref` flags as `claims`. A `Deny` that applies only through a `"*"` principal is DENY, and the report says with an `[INF]` note that AWS does not explicitly document that case for `AssumeRoleWithWebIdentity` (POL-003). Jobs with `id-token: none`, and jobs without an `aws-actions/configure-aws-credentials` step, are listed as skipped. Exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 for an input error.
+`--policy` takes the trust policy document, the output of `aws iam get-role`, or the output of `terraform show -json` for a state or a saved plan (POL-010). From Terraform output oidcwhy reads only the `assume_role_policy` and `arn` of one managed `aws_iam_role`; pass `--tf-address` with the resource address when there is more than one. That output can hold secrets in plain text: oidcwhy prints none of it, and rejects the whole file if anything in it looks like a JWT. Two roles with the `--tf-address` address are an input error. The selected role and its policy may be nested at most 32 levels deep; the rest of the file only counts against a 512-level limit, so deeply nested resources such as WAF rules do not block the read (IN-002). If the plan does not know the policy until apply, oidcwhy exits 2. If `AssumeRolePolicyDocument` arrives as a string (for example URL-encoded JSON) instead of a JSON object, oidcwhy rejects the file with exit 2; decode it and pass the policy document itself. The provider ARN's partition and account must match the role's, so pass the role's ARN with `--role-arn`, or use get-role output (`Role.Arn`) or Terraform output with a known `arn`; without it the principal is UNKNOWN, so the verdict cannot be ALLOW. A policy document longer than IAM's maximum of 8,192 characters (whitespace not counted), or a claims file larger than 64 KiB, is rejected with exit 2. `explain` accepts the same `--called` and `--ref` flags as `claims`. A `Deny` that applies only through a `"*"` principal is DENY, and the report says with an `[INF]` note that AWS does not explicitly document that case for `AssumeRoleWithWebIdentity` (POL-003); if such a `Deny` may apply, the result is UNKNOWN and the note says it cannot be ALLOW. Jobs with `id-token: none`, and jobs without an `aws-actions/configure-aws-credentials` step, are listed as skipped. Exit codes: 0 if every checked context is ALLOW, 1 if any is DENY or UNKNOWN, 2 for an input error.
 
 Real output for decoded claims from a pull request, against a policy that allows the repository but denies pull requests (synthetic fixtures):
 
@@ -126,7 +130,24 @@ scope: trust policy only. The OIDC provider's audience list, SCPs, RCPs
 and other policy types are not checked [EXP-002]
 ```
 
-ALLOW only means the trust policy allows the request. The provider's audience list, SCPs, RCPs, and other policy types are not checked. Machine-readable output (`--format json` and `--format sarif`) is planned.
+The same policy read from `terraform show -json` output (synthetic fixture; the role ARN comes from the state):
+
+```text
+$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/terraform/state.json
+
+decoded claims
+  verdict    DENY [EVAL-002] implicit deny: no Allow statement applies
+  statement  #1 AllowDeploy (Allow): does not apply
+    condition  StringEquals token.actions.githubusercontent.com:aud  match [COND-002]
+    condition  StringEquals token.actions.githubusercontent.com:sub  NO MATCH [COND-002]
+      policy   repo:example-org/new-service:environment:production
+      claim    repo:example-org@1001/new-service@3003:pull_request [KEY-005]
+
+scope: trust policy only. The OIDC provider's audience list, SCPs, RCPs
+and other policy types are not checked [EXP-002]
+```
+
+ALLOW only means the trust policy allows the request. The provider's audience list, SCPs, RCPs, and other policy types are not checked. `--format json` prints the same report as JSON and `--format sarif` as SARIF 2.1.0, with the same exit codes; [docs/output.md](docs/output.md) documents both, with real examples.
 
 ### Works today: `oidcwhy sub`
 
@@ -248,7 +269,7 @@ Every rule ID is explained, with its source, in [docs/rules.md](docs/rules.md).
   - a compact JWS whose payload is `{}` (`e30`);
   - the JWS JSON serialization, a token with its dots percent-encoded or replaced, a token split across lines, and a token inside another base64 string;
   - anything that is not a JWT, such as a GitHub or AWS access key.
-- **Limits.** A trust policy over 8,192 characters (whitespace not counted), a claims file over 64 KiB, and more than 10,000 job contexts are input errors (exit 2). A report over 64 MiB is not printed (exit 2): a run at the 10,000-context limit measured 9.7 MB as text and 28.6 MB as JSON. In text output each value is cut to 256 characters and each list to 8 values. `oidcwhy help` lists all of them; each is explained in EXP-003 in [docs/rules.md](docs/rules.md).
+- **Limits.** An input file over 1 MiB, a trust policy over 8,192 characters (whitespace not counted), a claims file over 64 KiB, and more than 10,000 job contexts are input errors (exit 2). A report over 64 MiB is not printed (exit 2): a run at the 10,000-context limit measured 9.7 MB as text and 28.6 MB as JSON. In text output each value is cut to 256 characters and each list to 8 values. A claim or policy value longer than 2,048 bytes is not compared (UNKNOWN), and glob matching stops after 100,000,000 steps per run (the comparisons left are UNKNOWN). `oidcwhy help` lists all of them; each is explained in EXP-003 in [docs/rules.md](docs/rules.md).
 - **GitHub Actions → AWS only.** IRSA/EKS, other CI providers, and other clouds are out of scope for the MVP.
 - **Not in the MVP:** CloudTrail events, session tags, forks, and resource control policies.
 - **GitHub Enterprise Server:** immutable subjects and the `pull_request_target` default block do not apply to GHES, and oidcwhy does not model GHES.
