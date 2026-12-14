@@ -37,7 +37,8 @@ func lintTo(args []string, stdout, realStdout, stderr io.Writer) int {
 	fs.Var(&wfPaths, "workflow", "workflow file (repeatable)")
 	fs.Var(&calledArgs, "called", "reusable workflow as USES=FILE (repeatable)")
 	factsPath := fs.String("repo-facts", "", "repo facts file (JSON or YAML)")
-	policyPath := fs.String("policy", "", "trust policy JSON, or the output of aws iam get-role")
+	policyPath := fs.String("policy", "", "trust policy JSON, aws iam get-role output, or terraform show -json output")
+	tfAddress := fs.String("tf-address", "", "aws_iam_role address in terraform show -json output")
 	fail := func(msg any) int { fmt.Fprintln(stderr, "oidcwhy lint:", msg); return exitInput }
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -63,7 +64,7 @@ func lintTo(args []string, stdout, realStdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(fmt.Sprintf("--policy: %v", err))
 		}
-		pol, err := iam.ParsePolicy(data)
+		pol, err := iam.ParsePolicyInput(data, *tfAddress)
 		if err != nil {
 			return fail(fmt.Sprintf("--policy: %v", err))
 		}
@@ -106,7 +107,11 @@ func lintTo(args []string, stdout, realStdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  at       %s\n", clip(f.Subject))
 		fmt.Fprintf(stdout, "  message  %s\n\n", wrap(f.Message, 88, "           "))
 	}
-	fmt.Fprintf(stdout, "summary: %d warnings\n%s\n", len(findings), lintScopeNote)
+	noun := "warnings"
+	if len(findings) == 1 {
+		noun = "warning"
+	}
+	fmt.Fprintf(stdout, "summary: %d %s\n%s\n", len(findings), noun, lintScopeNote)
 	if len(findings) > 0 {
 		return exitFindings
 	}

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "oidcwhy",
+          "version": "0.0.0-dev",
+          "informationUri": "https://github.com/p3rformative/oidcwhy",
+          "rules": [
+            {
+              "id": "EVAL-002",
+              "name": "ImplicitDeny",
+              "shortDescription": {
+                "text": "No Allow statement in the trust policy applies, so the role cannot be assumed (implicit deny)."
+              },
+              "helpUri": "https://github.com/p3rformative/oidcwhy/blob/main/docs/rules.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            }
+          ]
+        }
+      },
+      "originalUriBaseIds": {
+        "SRCROOT": {
+          "description": {
+            "text": "The directory oidcwhy ran in; artifact URIs are relative to it."
+          }
+        }
+      },
+      "results": [
+        {
+          "ruleId": "EVAL-002",
+          "ruleIndex": 0,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "DENY [EVAL-002] implicit deny: no Allow statement applies. Context: job deploy, event push, ref refs/heads/main, environment production. Statement #1 (Allow): StringEquals token.actions.githubusercontent.com:sub is NO MATCH; claim repo:example-org@1001/new-service@3003:environment:production [SUB-002 SFX-001]; policy repo:example-org/new-service:environment:production."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "testdata/workflows/readme/.github/workflows/deploy.yml",
+                  "uriBaseId": "SRCROOT"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "oidcwhyContext/v2": "5ea9960e7c2fb08773204596fbcfb3544defcbad76d39531261e19e0448b8f34"
+          },
+          "properties": {
+            "environment": "production",
+            "event": "push",
+            "job": "deploy",
+            "ref": "refs/heads/main",
+            "verdict": "DENY",
+            "workflow": "testdata/workflows/readme/.github/workflows/deploy.yml"
+          }
+        }
+      ],
+      "properties": {
+        "oidcwhy": {
+          "input": "workflows",
+          "scope": "trust policy only. The OIDC provider's audience list, SCPs, RCPs and other policy types are not checked [EXP-002]",
+          "summary": {
+            "contexts": 1,
+            "allow": 0,
+            "deny": 1,
+            "unknown": 0,
+            "skipped": 0,
+            "budget_exhausted": 0
+          }
+        }
+      }
+    }
+  ]
+}

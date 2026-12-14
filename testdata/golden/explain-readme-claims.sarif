@@ -1,0 +1,76 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "oidcwhy",
+          "version": "0.0.0-dev",
+          "informationUri": "https://github.com/p3rformative/oidcwhy",
+          "rules": [
+            {
+              "id": "EVAL-001",
+              "name": "ExplicitDeny",
+              "shortDescription": {
+                "text": "A Deny statement in the trust policy applies, so the role cannot be assumed (explicit deny)."
+              },
+              "helpUri": "https://github.com/p3rformative/oidcwhy/blob/main/docs/rules.md",
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            }
+          ]
+        }
+      },
+      "originalUriBaseIds": {
+        "SRCROOT": {
+          "description": {
+            "text": "The directory oidcwhy ran in; artifact URIs are relative to it."
+          }
+        }
+      },
+      "results": [
+        {
+          "ruleId": "EVAL-001",
+          "ruleIndex": 0,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "DENY [EVAL-001] explicit deny: statement #2 applies, and an explicit deny overrides any allow. Context: decoded claims."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "testdata/policies/immutable-any-ref.json",
+                  "uriBaseId": "SRCROOT"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "oidcwhyContext/v2": "4238a44b6b569a50e8b5ffab63ec2031d86e1908a1c9c6448131d450323e137a"
+          },
+          "properties": {
+            "verdict": "DENY"
+          }
+        }
+      ],
+      "properties": {
+        "oidcwhy": {
+          "input": "claims",
+          "scope": "trust policy only. The OIDC provider's audience list, SCPs, RCPs and other policy types are not checked [EXP-002]",
+          "summary": {
+            "contexts": 1,
+            "allow": 0,
+            "deny": 1,
+            "unknown": 0,
+            "skipped": 0,
+            "budget_exhausted": 0
+          }
+        }
+      }
+    }
+  ]
+}

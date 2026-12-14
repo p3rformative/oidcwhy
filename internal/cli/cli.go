@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -32,9 +33,10 @@ var usage = fmt.Sprintf(`oidcwhy: which claim fails, and why.
 Usage:
   oidcwhy sub --repo-facts FILE --event EVENT [--ref REF] [--environment NAME] [--format text|json]
   oidcwhy claims --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF] [--format text|json]
-  oidcwhy explain --policy FILE [--role-arn ARN] --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF]
-  oidcwhy explain --policy FILE [--role-arn ARN] --claims FILE
-  oidcwhy lint [--policy FILE] [--workflow FILE ... --repo-facts FILE [--called USES=FILE ...]]
+  oidcwhy explain --policy FILE [--tf-address ADDRESS] [--role-arn ARN] --workflow FILE [--workflow FILE ...] --repo-facts FILE
+                  [--called USES=FILE ...] [--ref REF] [--format text|json|sarif]
+  oidcwhy explain --policy FILE [--tf-address ADDRESS] [--role-arn ARN] --claims FILE [--format text|json|sarif]
+  oidcwhy lint [--policy FILE [--tf-address ADDRESS]] [--workflow FILE ... --repo-facts FILE [--called USES=FILE ...]]
   oidcwhy version
 
 Commands:
@@ -43,9 +45,11 @@ Commands:
             environment x ref in workflows (at most %s contexts per run).
   explain   Check those claims, or decoded claims from --claims (never a token),
             against an IAM trust policy, using a documented subset of IAM. Says which
-            condition fails and why. Without the role's ARN (--role-arn, or
-            Role.Arn in get-role output) the provider's account cannot be checked
-            and the result is UNKNOWN. Text output only. Exit 0 if every checked
+            condition fails and why. Without the role's ARN (--role-arn, Role.Arn in
+            get-role output, or arn in Terraform output) the provider's account
+            cannot be checked and the result is UNKNOWN. --format json prints the
+            report described in docs/output.md; --format sarif prints SARIF 2.1.0
+            with one result per DENY or UNKNOWN context. Exit 0 if every checked
             context is ALLOW, 1 if any is DENY or UNKNOWN, 2 on an input error.
   lint      Warn about policy conditions on claims AWS does not list for GitHub
             (workflow_ref, repo_property_*, others) and about jobs with id-token
@@ -53,21 +57,37 @@ Commands:
             no warning, 1 if there is any, 2 on an input error.
   version   Print the version.
 
+--policy takes a trust policy document, the output of "aws iam get-role", or the
+output of "terraform show -json" (a state or a saved plan). From Terraform output
+oidcwhy reads only the assume_role_policy and arn of one aws_iam_role; pass
+--tf-address when there is more than one. That output can hold secrets in plain
+text; oidcwhy prints none of it, and rejects the file if anything in it looks like
+a JWT.
+
 Limits (an input over a limit is an input error, exit 2, unless noted):
+  input files    %s MiB each (policy, workflows, repo facts, claims, Terraform output)
+  JSON nesting   32 levels; in Terraform output, 32 for the selected role and its
+                 policy and 512 for the whole file
   trust policy   %s characters, whitespace not counted (IAM's maximum); %d statements
   claims file    %d KiB; %d top-level claims; lists of %d values
   contexts       %s per run
   report         %d MiB for claims, explain and lint; a larger report is not printed (exit 2)
-  text output    each value cut to %d characters and each list to %d values;
-                 the JSON output of claims is not cut
+  output         each value cut to %d characters and each list to %d values, in
+                 text and in the JSON and SARIF of explain (the JSON of claims is
+                 not cut); text shaped like a JWT is printed as (redacted-token-like)
   explain        also stops before evaluating when contexts x policy size is over %s
                  or the comparison cost is over %s steps (docs/rules.md, EXP-003)
+  comparisons    a claim or policy value longer than %s bytes is not compared
+                 (that comparison is UNKNOWN); glob matching has a budget of %s
+                 steps per run, after which comparisons are UNKNOWN (not exit 2)
 
-Planned, not in this build: JSON and SARIF output for "explain".
-`, thousands(claims.MaxContexts), thousands(iam.MaxPolicyChars), iam.MaxStatements,
+Planned, not in this build: a GitHub Action.
+`, thousands(claims.MaxContexts), strconv.Itoa(input.MaxInputBytes>>20),
+	thousands(iam.MaxPolicyChars), iam.MaxStatements,
 	input.MaxClaimsBytes>>10, input.MaxClaims, input.MaxClaimsValues,
 	thousands(claims.MaxContexts), MaxOutputBytes>>20, MaxShownChars, MaxShownValues,
-	thousands(explain.MaxWork), thousands(explain.MaxCompareSteps))
+	thousands(explain.MaxWork), thousands(explain.MaxCompareSteps),
+	thousands(iam.MaxCompareLen), thousands(iam.DefaultGlobSteps))
 
 // thousands formats n with commas, as the docs write limits.
 func thousands(n int) string {
@@ -80,6 +100,14 @@ func thousands(n int) string {
 
 // Run executes the CLI and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
+	// Every line on stderr goes through OUT-003 and OUT-004, because many
+	// messages quote input: a file name, an event, a value from a file.
+	errw := &sanitizingWriter{w: stderr}
+	defer errw.flush()
+	return dispatch(args, stdout, errw)
+}
+
+func dispatch(args []string, stdout, stderr io.Writer) int {
 	// Reject a token anywhere on the command line before anything can echo
 	// it: command names, flag names, flag values, and file paths.
 	for _, a := range args {
@@ -154,7 +182,8 @@ func runSub(args []string, stdout, stderr io.Writer) int {
 		return exitInput
 	}
 	if *format == "json" {
-		enc := json.NewEncoder(stdout)
+		var jb bytes.Buffer
+		enc := json.NewEncoder(&jb)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(struct {
 			Repo    string              `json:"repo"`
@@ -164,9 +193,12 @@ func runSub(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "oidcwhy sub:", err)
 			return exitInput
 		}
+		stdout.Write(sanitizeOutput(jb.Bytes())) // OUT-003, OUT-004
 		return exitOK
 	}
-	writeText(stdout, facts, ctx, pred)
+	var b bytes.Buffer
+	writeText(&b, facts, ctx, pred)
+	stdout.Write(sanitizeOutput(b.Bytes())) // OUT-003, OUT-004
 	return exitOK
 }
 

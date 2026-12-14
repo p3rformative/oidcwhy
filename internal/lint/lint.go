@@ -6,6 +6,7 @@ package lint
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/p3rformative/oidcwhy/internal/claims"
@@ -47,6 +48,25 @@ const (
 		"What STS does with an unlisted key is not documented, so oidcwhy treats this condition as UNKNOWN [KEY-003]."
 )
 
+// Names copied from the input are printed only when they have a shape that
+// cannot hold a token the JWT guard misses (IN-001): at most 64 characters,
+// no dot, no percent sign. A compact JWS needs two dots, and the other forms
+// in the IN-001 list are longer or contain '%'. Anything else is replaced by
+// a fixed description (LINT, "Echo").
+var (
+	safeClaim    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	safeOperator = regexp.MustCompile(`^[A-Za-z]{1,40}(:[A-Za-z]{1,40})?$`)
+	safeSid      = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
+	safeJobID    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
+)
+
+func show(re *regexp.Regexp, s, what string) string {
+	if re.MatchString(s) {
+		return s
+	}
+	return "(" + what + " not shown: not a plain name of at most 64 characters)"
+}
+
 // Policy lints the conditions of a trust policy (LINT-001..003). Findings
 // follow the order of the statements and conditions.
 func Policy(p iam.Policy) []Finding {
@@ -54,14 +74,15 @@ func Policy(p iam.Policy) []Finding {
 	for _, s := range p.Statements {
 		where := fmt.Sprintf("policy statement #%d", s.Index)
 		if s.Sid != "" {
-			where += " " + s.Sid
+			where += " " + show(safeSid, s.Sid, "Sid")
 		}
 		for _, c := range s.Conditions {
 			name, listed, ok := iam.ProviderClaim(c.Key)
 			if !ok || listed {
 				continue
 			}
-			f := Finding{Where: where, Subject: c.Operator + " " + c.Key}
+			f := Finding{Where: where, Subject: show(safeOperator, c.Operator, "operator") + " " +
+				iam.Provider + ":" + show(safeClaim, name, "claim name")}
 			switch {
 			case name == "workflow_ref":
 				f.Rule, f.Message = RuleWorkflowRef, workflowRefMsg
@@ -96,9 +117,9 @@ func Contexts(ctxs []claims.Context) []Finding {
 			continue
 		}
 		seen[key] = true
-		where := "workflow " + c.Workflow + ", job " + c.Job
+		where := "workflow " + c.Workflow + ", job " + show(safeJobID, c.Job, "job ID")
 		if c.CalledJob != "" {
-			where += " (called job " + c.CalledJob + ")"
+			where += " (called job " + show(safeJobID, c.CalledJob, "job ID") + ")"
 		}
 		msg := prTargetMsg
 		if c.IDToken == workflow.IDTokenUnknown {
