@@ -50,6 +50,8 @@ jobs:
           git diff --exit-code go.mod go.sum
       - name: staticcheck (MIT), version pinned, verified by the Go checksum database
         run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+      - name: govulncheck (BSD-3-Clause), version pinned, verified by the Go checksum database
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: actionlint (MIT), version pinned
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
