@@ -374,7 +374,7 @@ func TestLintDoesNotEchoGapTokens(t *testing.T) {
 func TestHelpListsLimits(t *testing.T) {
 	_, out, _ := run("help")
 	for _, want := range []string{"1 MiB each", "longer than 2,048 bytes is not compared", "budget of 100,000,000",
-		"[--format text|json|sarif]", "--tf-address ADDRESS", "terraform show -json", "Planned, not in this build: a GitHub Action."} {
+		"[--format text|json|sarif]", "--tf-address ADDRESS", "terraform show -json"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help is missing %q", want)
 		}

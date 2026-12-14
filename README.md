@@ -8,7 +8,7 @@ Your GitHub Actions job stops with `Could not assume role with OIDC: Not authori
 
 ## Status
 
-**Pre-alpha. Not usable yet.** There is no release, no installer, and no GitHub Action.
+**Pre-alpha. Not usable yet.** There is no release and no installer.
 
 What exists today:
 
@@ -17,11 +17,12 @@ What exists today:
 - `oidcwhy explain` checks those claims, or decoded claims you pass with `--claims`, against an IAM trust policy. For each job context it prints ALLOW, DENY, or UNKNOWN, and which condition does not match and why, as text, JSON or SARIF 2.1.0. It evaluates a documented subset of IAM; anything outside it is `UNKNOWN`, never ALLOW.
 - `oidcwhy lint` warns about trust-policy conditions on claims AWS does not list for GitHub (`workflow_ref`, `repo_property_*`, others) and about jobs that run on `pull_request_target` and have, or may have, `id-token: write`. According to GitHub's changelog of 2 November 2026, GitHub blocks that event by default in public repositories from 2 December 2026.
 - Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (a policy document, `aws iam get-role` output, or `terraform show -json` output) that reject compact JWTs (see [limits](#limits-and-non-goals) for the forms they do not detect).
+- A composite GitHub Action (`action.yml`) that builds oidcwhy from source and runs `oidcwhy explain` (see [GitHub Action](#github-action)).
 - Tests built on synthetic fixtures and on the examples in GitHub's documentation.
 
 Attribution for quoted GitHub Docs and AWS documentation wording: see [docs/rules.md](docs/rules.md#attribution).
 
-The GitHub Action is planned. Everything below labeled *planned* does not run yet.
+A static binary release is planned. Everything below labeled *planned* does not run yet.
 
 ## The problem
 
@@ -82,7 +83,7 @@ All three stages exist today. `explain` prints text, JSON (`--format json`) or S
 
 ## Installation
 
-Not available yet. A static binary and a GitHub Action are planned for v0.1.
+No binary release yet; a static binary is planned for v0.1. The [GitHub Action](#github-action) builds from source.
 
 Contributors can build from source with Go 1.25 or newer:
 
@@ -259,6 +260,36 @@ changes a verdict, and this is not a security review [LINT-001 to LINT-004]
 ```
 
 Every rule ID is explained, with its source, in [docs/rules.md](docs/rules.md).
+
+### GitHub Action
+
+`action.yml` is a composite action. It sets up Go with `actions/setup-go` (pinned to a commit SHA), builds oidcwhy from the action's own source, and runs `oidcwhy explain` with the inputs below. It needs no AWS or GitHub credentials and asks for no permissions; the job only needs `contents: read` to check out the files it reads. Building downloads the Go module dependency (`go.yaml.in/yaml/v4`) from the Go module proxy, checked against `go.sum`; oidcwhy itself makes no network calls.
+
+```yaml
+permissions:
+  contents: read
+
+jobs:
+  oidcwhy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./   # inside this repository; see the note below
+        with:
+          policy: trust-policy.json            # or get-role output, or terraform show -json output
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            .github/workflows/deploy.yml
+          repo-facts: repo.yaml
+          format: sarif                         # text, json or sarif
+          output: oidcwhy.sarif                 # empty prints the report to the log
+```
+
+Inputs: `policy` (required), `workflows` (one path per line) with `repo-facts`, or `claims`; `called` (one `USES=FILE` per line), `ref`, `role-arn`, `tf-address`, `format` (default `sarif`), `output` (default `oidcwhy.sarif`), `fail-on-findings` (default `true`: fail the step when any context is DENY or UNKNOWN; an input error always fails it) and `go-version` (default `1.27.x`). Outputs: `exit-code` (0, 1 or 2, as for the command, or an unexpected exit code if oidcwhy crashed, was killed or could not start) and `report` (the report path, when `output` is set and oidcwhy exits 0 or 1). `output` must be a path relative to the workspace, on one line and without `..` components. The file itself must not be a symbolic link, even one that points inside the workspace, and no directory in its path may be a symbolic link that leads out of the workspace (a directory symlink that stays inside is accepted); the action checks it, and that it can create a file in its directory, before oidcwhy runs, and an invalid `output` is an input error (exit 2). The report is written to a temporary file in the same directory and replaces `output` only when oidcwhy exits 0 or 1, so an input error leaves an existing file unchanged. If `output` already exists, the new report keeps its permission mode; a new report is readable by everyone. The temporary file is removed when the step ends. On Linux, the action reaches the directory through a file descriptor (fixed number 9) opened before oidcwhy runs, so the temporary file is removed even if that directory was renamed or replaced by a symbolic link during the run. The descriptor is closed for the oidcwhy binary (`9<&-` on both invocations): the binary does not inherit it, and it stays open in the script of the action until the cleanup. macOS has no `/proc`, so on macOS the temporary file is removed by its path only, and the same happens if opening the descriptor fails: if the directory is renamed during the run, the temporary file can be left behind there (the step still ends with the exit code of oidcwhy). The permission mode of an existing report is read from the permission string of `ls -ld`, which is the same on Linux and macOS; if it cannot be read, the new report is readable by everyone. The script of the action is written for bash 3.2, the bash of the macOS runners: it does not use `{var}` redirections or other bash 4 features. If the script stops before reaching its end because of a shell error, the step fails with exit 2 instead of passing. With `output` empty, the report goes to the log; oidcwhy writes no line there that the runner takes as a workflow command (OUT-004 in [docs/rules.md](docs/rules.md)). Any exit code other than 0, 1 or 2 (for example 126 or 127 if the binary cannot run, or 137 or 143 if it is killed) is reported as an unexpected exit code, not as an input error; the step fails with that code, `exit-code` holds it, and `report` is not set. Inputs reach the script as environment variables and are passed as separate arguments, never interpolated into the script.
+
+Pin the action to a full commit SHA. This repository is private: for now the action works only inside this repository, with `uses: ./` (as in `.github/workflows/action-test.yml`). Other repositories cannot use `uses: p3rformative/oidcwhy@<commit SHA>` unless the repository's Actions access settings are changed to share it with them ([GitHub Docs: sharing actions from a private repository](https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories)). The workflow `.github/workflows/action-test.yml` runs the action on the synthetic fixtures in CI. Uploading the SARIF file to GitHub code scanning (which needs `security-events: write` and `github/codeql-action/upload-sarif`) has not been tested with oidcwhy. In SARIF, `SRCROOT` is the working directory of the step, not the root of the repository, so run the action from the root of the repository (the default) to keep locations and fingerprints stable ([docs/output.md](docs/output.md)).
 
 ## Limits and non-goals
 

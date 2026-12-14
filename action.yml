@@ -1,0 +1,260 @@
+name: oidcwhy
+description: >-
+  Offline check of GitHub Actions OIDC claims against an AWS IAM trust policy:
+  which claim fails, and why. Builds oidcwhy from this action's source and runs
+  "oidcwhy explain". Needs no AWS or GitHub credentials and no extra permissions.
+author: p3rformative
+
+inputs:
+  policy:
+    description: >-
+      Trust policy file: the policy document, the output of "aws iam get-role",
+      or the output of "terraform show -json".
+    required: true
+  workflows:
+    description: >-
+      Workflow files to check, one path per line. Use either workflows (with
+      repo-facts) or claims.
+    required: false
+    default: ""
+  repo-facts:
+    description: Repo facts file (JSON or YAML). Required with workflows.
+    required: false
+    default: ""
+  claims:
+    description: Decoded claims file (JSON or YAML), never a token. Use instead of workflows.
+    required: false
+    default: ""
+  called:
+    description: Reusable workflows as USES=FILE, one per line.
+    required: false
+    default: ""
+  ref:
+    description: Full git ref to use wherever the workflow does not decide it.
+    required: false
+    default: ""
+  role-arn:
+    description: ARN of the role the trust policy belongs to.
+    required: false
+    default: ""
+  tf-address:
+    description: Address of the aws_iam_role in terraform show -json output.
+    required: false
+    default: ""
+  format:
+    description: Report format, text, json or sarif.
+    required: false
+    default: sarif
+  output:
+    description: >-
+      File to write the report to, relative to the workspace: no absolute
+      path, no ".." component, no line break. The file itself must not be a
+      symbolic link, and no directory in its path may be a symbolic link that
+      leads out of the workspace. It is replaced only when oidcwhy exits 0 or
+      1. Empty prints the report to the log instead.
+    required: false
+    default: oidcwhy.sarif
+  fail-on-findings:
+    description: >-
+      "true" fails the step when any context is DENY or UNKNOWN (exit 1).
+      An input error (exit 2) always fails the step.
+    required: false
+    default: "true"
+  go-version:
+    description: Go version used to build oidcwhy.
+    required: false
+    default: "1.27.x"
+
+outputs:
+  exit-code:
+    description: >-
+      Exit code of oidcwhy explain: 0 all ALLOW, 1 any DENY or UNKNOWN, 2 input
+      error (also for an invalid action input). Any other value means oidcwhy
+      crashed, was killed, or could not start.
+    value: ${{ steps.run.outputs.exit-code }}
+  report:
+    description: Path of the report file, when output is set and oidcwhy exits 0 or 1.
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    - name: Build oidcwhy
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        GOFLAGS: -mod=readonly
+      run: go build -trimpath -o "$RUNNER_TEMP/oidcwhy-bin/oidcwhy" ./cmd/oidcwhy
+
+    - name: Run oidcwhy explain
+      id: run
+      shell: bash
+      env:
+        OIDCWHY_POLICY: ${{ inputs.policy }}
+        OIDCWHY_WORKFLOWS: ${{ inputs.workflows }}
+        OIDCWHY_REPO_FACTS: ${{ inputs.repo-facts }}
+        OIDCWHY_CLAIMS: ${{ inputs.claims }}
+        OIDCWHY_CALLED: ${{ inputs.called }}
+        OIDCWHY_REF: ${{ inputs.ref }}
+        OIDCWHY_ROLE_ARN: ${{ inputs.role-arn }}
+        OIDCWHY_TF_ADDRESS: ${{ inputs.tf-address }}
+        OIDCWHY_FORMAT: ${{ inputs.format }}
+        OIDCWHY_OUTPUT: ${{ inputs.output }}
+        OIDCWHY_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+      run: |
+        # Inputs arrive as environment variables and are passed as separate
+        # arguments, never interpolated into this script. The runner starts
+        # bash with -e; turn it off so the exit code of oidcwhy can be read.
+        set +e -u -o pipefail
+        finished=0
+        fail() {
+          echo "::error::oidcwhy action: $1"
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          finished=1
+          exit 2
+        }
+        args=(explain --policy "$OIDCWHY_POLICY" --format "$OIDCWHY_FORMAT")
+        while IFS= read -r line; do
+          [ -n "$line" ] && args+=(--workflow "$line")
+        done <<< "$OIDCWHY_WORKFLOWS"
+        while IFS= read -r line; do
+          [ -n "$line" ] && args+=(--called "$line")
+        done <<< "$OIDCWHY_CALLED"
+        [ -n "$OIDCWHY_REPO_FACTS" ] && args+=(--repo-facts "$OIDCWHY_REPO_FACTS")
+        [ -n "$OIDCWHY_CLAIMS" ] && args+=(--claims "$OIDCWHY_CLAIMS")
+        [ -n "$OIDCWHY_REF" ] && args+=(--ref "$OIDCWHY_REF")
+        [ -n "$OIDCWHY_ROLE_ARN" ] && args+=(--role-arn "$OIDCWHY_ROLE_ARN")
+        [ -n "$OIDCWHY_TF_ADDRESS" ] && args+=(--tf-address "$OIDCWHY_TF_ADDRESS")
+        case "$OIDCWHY_FAIL_ON_FINDINGS" in
+          true|false) ;;
+          *) fail "fail-on-findings must be true or false" ;;
+        esac
+
+        # The report goes to a temporary file next to output and replaces
+        # output only on exit 0 or 1, so an input error never truncates an
+        # existing report. output is checked before oidcwhy runs.
+        tmp=""
+        # Remove the temporary report if it was not moved into place. On Linux
+        # the directory is reached through file descriptor 9, opened before
+        # oidcwhy runs, so the temporary file is removed even if its directory
+        # was renamed or replaced by a symbolic link meanwhile. macOS has no
+        # /proc, so there the temporary file is removed by its path only, and
+        # it can be left behind if its directory is renamed during the run.
+        # The descriptor is a fixed number (exec 9<), not {dirfd}: bash 3.2,
+        # the bash of the macOS runners, does not support {var} redirections
+        # and exits the script.
+        #
+        # If the script stops before reaching its end (a shell error), the
+        # trap must not let the step pass: an exit status of 0 then becomes 2.
+        # bash 3.2 exits with 0 after such an error when an EXIT trap is set.
+        cleanup() {
+          rc=$?
+          if [ -n "$tmp" ]; then
+            if [ -d /proc/$$/fd/9 ]; then
+              ( cd /proc/$$/fd/9 && rm -f -- "$(basename -- "$tmp")" ) 2>/dev/null
+            fi
+            rm -f -- "$tmp" 2>/dev/null
+          fi
+          if [ "$finished" != 1 ] && [ "$rc" = 0 ]; then
+            rc=2
+          fi
+          exit "$rc"
+        }
+        trap cleanup EXIT
+        if [ -n "$OIDCWHY_OUTPUT" ]; then
+          case "$OIDCWHY_OUTPUT" in
+            *$'\n'*|*$'\r'*) fail "output must be one path, without line breaks" ;;
+            /*) fail "output must be a path relative to the workspace" ;;
+          esac
+          case "/$OIDCWHY_OUTPUT/" in
+            */../*) fail "output must not contain .. path components" ;;
+          esac
+          ws=$(cd -- "${GITHUB_WORKSPACE:-.}" && pwd -P) || fail "cannot resolve the workspace"
+          dir=$(dirname -- "$OIDCWHY_OUTPUT")
+          real=$(cd -- "$dir" 2>/dev/null && pwd -P) || fail "the directory of output does not exist"
+          case "$real/" in
+            "$ws"/*) ;;
+            *) fail "output must be inside the workspace (a symbolic link in its path points outside)" ;;
+          esac
+          target="$real/$(basename -- "$OIDCWHY_OUTPUT")"
+          if [ -L "$target" ]; then
+            fail "output is a symbolic link"
+          elif [ -e "$target" ] && { [ ! -f "$target" ] || [ ! -w "$target" ]; }; then
+            fail "output exists and is not a writable regular file"
+          fi
+          tmp=$(mktemp -- "$real/.oidcwhy-report.XXXXXX" 2>/dev/null) || fail "cannot create a file in the directory of output"
+          # The braces keep "2>/dev/null" local to this line: on "exec" with
+          # no command, a redirection applies to the shell itself, and stderr
+          # would stay discarded for the rest of the script.
+          { exec 9<"$real"; } 2>/dev/null || true
+          # Keep the mode of an existing report; a new report is readable by all.
+          # The mode is read from the permission string of "ls -ld", which
+          # has the same form on Linux and macOS.
+          if [ -f "$target" ]; then
+            perms=$(ls -ld -- "$target" 2>/dev/null) || perms=""
+            perms=${perms%% *}
+            mode=""
+            case "$perms" in
+              -[r-][w-][x-][r-][w-][x-][r-][w-][x-]*)
+                mode=0
+                for i in 1 2 3; do
+                  d=0
+                  b=$(( 3 * i - 2 ))
+                  [ "${perms:$b:1}" = r ] && d=$(( d + 4 ))
+                  [ "${perms:$(( b + 1 )):1}" = w ] && d=$(( d + 2 ))
+                  [ "${perms:$(( b + 2 )):1}" = x ] && d=$(( d + 1 ))
+                  mode="$mode$d"
+                done ;;
+            esac
+            case "$mode" in
+              # No "--" before the file: chmod reads the mode operand first,
+              # so a later "--" is a file name for it, and on macOS chmod
+              # fails on that name (exit 1) after changing the real file.
+              0[0-7][0-7][0-7]) chmod "$mode" "$tmp" || chmod a+r "$tmp" ;;
+              *) chmod a+r "$tmp" ;;
+            esac
+          else
+            chmod a+r "$tmp"
+          fi
+        fi
+
+        bin="$RUNNER_TEMP/oidcwhy-bin/oidcwhy"
+        # Close the directory descriptor (fd 9) for oidcwhy: "9<&-" applies
+        # to the child only, so the shell keeps fd 9 for the cleanup.
+        if [ -n "$tmp" ]; then
+          "$bin" "${args[@]}" 9<&- > "$tmp"
+          code=$?
+          if [ "$code" -le 1 ]; then
+            mv -f -- "$tmp" "$target" || fail "cannot write output"
+            tmp=""
+            echo "report=$OIDCWHY_OUTPUT" >> "$GITHUB_OUTPUT"
+          fi
+        else
+          "$bin" "${args[@]}" 9<&-
+          code=$?
+        fi
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        case "$code" in
+          0) echo "oidcwhy: every checked context is ALLOW" ;;
+          1) echo "::warning::oidcwhy: at least one context is DENY or UNKNOWN"
+             if [ "$OIDCWHY_FAIL_ON_FINDINGS" = true ]; then
+               finished=1
+               exit 1
+             fi ;;
+          2) echo "::error::oidcwhy: input error (exit 2); see the message above"
+             finished=1; exit 2 ;;
+          *) echo "::error::oidcwhy: unexpected exit code $code (oidcwhy only exits 0, 1 or 2): it crashed, was killed, or could not start"
+             finished=1; exit "$code" ;;
+        esac
+        finished=1
+        exit 0
+
+branding:
+  icon: shield
+  color: blue
