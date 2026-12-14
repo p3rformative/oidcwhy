@@ -706,3 +706,188 @@ func TestSubEventErrorSanitized(t *testing.T) {
 		}
 	}
 }
+
+// M-1 (round 5): the match of the token pattern can start before the token,
+// at an "ey" or "ew" that ends a word ("key/", "new-", "survey-", the "new"
+// of "example-org/new-service/"). The header is looked for at each place
+// that can start a JOSE header, and the text before it is kept.
+func TestTokenAfterEyEwIsRedacted(t *testing.T) {
+	const h = "eyJhbGciOiJ4In0" // {"alg":"x"}
+	sp := base64.RawURLEncoding.EncodeToString([]byte(`{ "alg":"x"}`))
+	tab := base64.RawURLEncoding.EncodeToString([]byte("{\t\"alg\":\"x\"}"))
+	std := base64.RawStdEncoding.EncodeToString([]byte(`{"alg":"x","k":"` + "\xfb\xff" + `"}`))
+	for _, c := range []struct{ in, want string }{
+		{"refs/heads/new/" + h + ".e30.sigxx", "refs/heads/new/" + RedactedToken},
+		{"key/" + h + ".YQ.", "key/" + RedactedToken},
+		{"example-org/new-service/" + h + ".YQ.", "example-org/new-service/" + RedactedToken},
+		{"new-" + h + ".YQ.", "new-" + RedactedToken},
+		{"survey-" + h + ".YQ.", "survey-" + RedactedToken},
+		{"review_" + h + ".YQ.", "review_" + RedactedToken},
+		{"key/" + sp + ".YQ.", "key/" + RedactedToken},
+		{"new-" + tab + ".YQ.", "new-" + RedactedToken},
+		{"key/" + std + ".YQ.", "key/" + RedactedToken},
+		// The header can be in a later segment when the text before the
+		// token has a dot.
+		{"example-org/new-service/.github/x/" + h + ".YQ.", "example-org/new-service/.github/x/" + RedactedToken},
+		// Several prefixes in a row, within the limit of places tried.
+		{"keykeykey/" + h + ".YQ.", "keykeykey/" + RedactedToken},
+		// R4-1 still holds: a ref that starts with eyJ is a path.
+		{"eyJorg/repo/.github/workflows/x.yml@v2", "eyJorg/repo/.github/workflows/x.yml@v2"},
+		{"example-org/new-service/.github/workflows/eyJdeploy.yml@v2", "example-org/new-service/.github/workflows/eyJdeploy.yml@v2"},
+	} {
+		if got := string(redactTokenLike([]byte(c.in))); got != c.want {
+			t.Errorf("redact(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	// More places than maxHeaderCandidates, none a header: redacted (the match
+	// cannot be told apart from a token with a long prefix).
+	many := strings.Repeat("eyJa/", maxHeaderCandidates+1) + "b.cc.dd"
+	if got := string(redactTokenLike([]byte(many))); got != RedactedToken {
+		t.Errorf("redact(%q) = %q, want %q", many, got, RedactedToken)
+	}
+	// A header after more than maxHeaderCandidates prefixes is still found
+	// when it is among the first ones tried, and kept text is not lost.
+	few := strings.Repeat("eyJa/", maxHeaderCandidates-1) + h + ".YQ."
+	if got := string(redactTokenLike([]byte(few))); got != strings.Repeat("eyJa/", maxHeaderCandidates-1)+RedactedToken {
+		t.Errorf("redact(%q) = %q", few, got)
+	}
+}
+
+// M-1 end to end: explain (text, JSON and SARIF) and sub (stdout and stderr)
+// print the text before the token and redact the token, for each way a
+// word that ends in "ey" or "ew" can sit before it.
+func TestTokenAfterEyEwInReports(t *testing.T) {
+	toRoot(t)
+	const h = "eyJhbGciOiJ4In0" // {"alg":"x"}
+	const provider = `{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}`
+	for _, keep := range []string{"refs/heads/new/", "key/", "example-org/new-service/", "new-", "survey-", "review_", "example-org/new-service/.github/x/"} {
+		value := keep + h + ".YQ."
+		want := keep + RedactedToken
+		check := func(what string, code, wantCode int, out string) {
+			t.Helper()
+			if code != wantCode {
+				t.Errorf("%s %q: exit %d, want %d\n%s", what, value, code, wantCode, out)
+			}
+			if strings.Contains(out, h) || !strings.Contains(out, want) {
+				t.Errorf("%s %q: want %q and no header in:\n%s", what, value, want, out)
+			}
+		}
+		policy := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":[{"Sid":"S","Effect":"Allow","Principal":`+provider+
+			`,"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org/*"}}}]}`)
+		valuePolicy := writeTemp(t, "pv.json", `{"Version":"2012-10-17","Statement":[{"Sid":"S","Effect":"Allow","Principal":`+provider+
+			`,"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"`+value+`"}}}]}`)
+		wf := writeTemp(t, "w.yml", "on: push\npermissions: {id-token: write}\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment: \""+value+
+			"\"\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v6\n")
+		for _, f := range []string{"text", "json", "sarif"} {
+			code, out, errs := run("explain", "--workflow", wf, "--repo-facts", "testdata/repofacts/new-service-full.yaml", "--policy", policy, "--role-arn", roleARN, "--format", f)
+			check("explain environment "+f, code, 1, out+errs)
+			if f != "sarif" { // the policy values are not in the SARIF
+				code, out, errs = run("explain", "--claims", "testdata/claims/decoded.json", "--policy", valuePolicy, "--role-arn", roleARN, "--format", f)
+				check("explain value "+f, code, 1, out+errs)
+			}
+		}
+		for _, f := range []string{"text", "json"} {
+			code, out, errs := run("sub", "--repo-facts", "testdata/repofacts/new-service-full.yaml", "--event", "push", "--environment", value, "--format", f)
+			check("sub environment "+f, code, 0, out+errs)
+			code, out, errs = run("sub", "--repo-facts", "testdata/repofacts/new-service-full.yaml", "--event", "push", "--ref", "refs/heads/"+value, "--format", f)
+			check("sub ref "+f, code, 0, out+errs)
+			// stderr: the event is quoted in the error.
+			code, out, errs = run("sub", "--repo-facts", "testdata/repofacts/new-service-full.yaml", "--event", value, "--format", f)
+			if out != "" {
+				t.Errorf("sub event %q %s: stdout %q", value, f, out)
+			}
+			check("sub event (stderr) "+f, code, 2, errs)
+		}
+	}
+}
+
+// B-1 (round 5): a header that mixes the two alphabets ('/' with '_') and has
+// an invented alg is a token too.
+func TestRedactMixedAlphabetHeader(t *testing.T) {
+	// {"k":"??????","alg":"x"} in standard base64 has '/', and its url form
+	// has '_'; here one of each.
+	std := base64.RawStdEncoding.EncodeToString([]byte(`{"k":"` + "\xfb\xff\xbf\xfb\xff\xbf" + `","alg":"x"}`))
+	if !strings.ContainsAny(std, "+/") {
+		t.Fatalf("test header %q has no + or /", std)
+	}
+	mixed := strings.ReplaceAll(std, "+", "-") // '-' from base64url with '/' from standard base64
+	if !strings.Contains(mixed, "-") || !strings.Contains(mixed, "/") {
+		t.Fatalf("test header %q does not mix alphabets", mixed)
+	}
+	for _, h := range []string{std, mixed, "eyJrIjoiPz8_Pz8/IiwiYWxnIjoieCJ9"} {
+		in := h + ".YQ."
+		if got := string(redactTokenLike([]byte(in))); got != RedactedToken {
+			t.Errorf("redact(%q) = %q, want %q", in, got, RedactedToken)
+		}
+	}
+}
+
+// B-2 (round 5): a header without "alg" is not a JOSE header (RFC 7515,
+// section 4.1.1), and member names are case-sensitive, so "ALG" does not
+// count. Such a header is kept when its pieces are short, by decision.
+func TestHeaderWithoutAlgIsNotJOSE(t *testing.T) {
+	e := base64.RawURLEncoding.EncodeToString
+	for _, js := range []string{`{"a":1}`, `{"ALG":"x"}`, `{"Alg":"x"}`, `{"k":{"alg":"x"}}`, `["alg"]`, `{"alg":"x"`} {
+		h := e([]byte(js))
+		if headerIsJOSE(h) {
+			t.Errorf("headerIsJOSE(%q = %s) = true, want false", h, js)
+		}
+	}
+	// Short headers without alg are printed; a header of more than 16
+	// characters is redacted by its shape, alg or not.
+	short := e([]byte(`{"a":1}`)) + ".YQ."
+	if got := string(redactTokenLike([]byte(short))); got != short {
+		t.Errorf("redact(%q) = %q, want it kept", short, got)
+	}
+	long := e([]byte(`{"typ":"JWT"}`)) + ".YQ."
+	if got := string(redactTokenLike([]byte(long))); got != RedactedToken {
+		t.Errorf("redact(%q) = %q, want %q", long, got, RedactedToken)
+	}
+	// The escaped spelling of the key is still "alg".
+	esc := e([]byte(`{"\u0061lg":"x"}`))
+	if !headerIsJOSE(esc) {
+		t.Errorf("headerIsJOSE(%q) = false for an escaped alg", esc)
+	}
+}
+
+// B-5: every line on stderr goes through OUT-003 and OUT-004, not only the
+// error of sub for an event.
+func TestStderrIsSanitized(t *testing.T) {
+	toRoot(t)
+	const h = "eyJhbGciOiJ4In0"
+	// A parser error that quotes a key of a repo facts file.
+	for _, c := range []struct{ key, want string }{
+		{"k##[error]ZZ", "k##\u200b[error]ZZ"},
+		{"key/" + h + ".YQ.", "key/" + RedactedToken},
+		{"new-" + h + ".YQ.", "new-" + RedactedToken},
+	} {
+		facts := writeTemp(t, "f.yaml", "\""+c.key+"\": 1\n\""+c.key+"\": 2\n")
+		code, out, errs := run("sub", "--repo-facts", facts, "--event", "push")
+		if code != 2 || out != "" {
+			t.Errorf("%q: exit %d stdout %q", c.key, code, out)
+		}
+		if !strings.Contains(errs, c.want) || strings.Contains(errs, "##[") || strings.Contains(errs, h) {
+			t.Errorf("%q: stderr %q, want it to contain %q and no ##[ or header", c.key, errs, c.want)
+		}
+	}
+}
+
+// The writer holds text until a line is complete, so a token or "::" split
+// between two writes is still redacted or neutralized.
+func TestSanitizingWriter(t *testing.T) {
+	var out bytes.Buffer
+	w := &sanitizingWriter{w: &out}
+	for _, part := range []string{"oidcwhy: key/eyJhbGci", "OiJ4In0.YQ.\n  :", ":warning::x\n", "last ##[error]y"} {
+		if n, err := w.Write([]byte(part)); n != len(part) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v", part, n, err)
+		}
+	}
+	if got := out.String(); strings.Contains(got, "last") {
+		t.Errorf("an unfinished line was written before flush: %q", got)
+	}
+	w.flush()
+	want := "oidcwhy: key/" + RedactedToken + "\n  \\::warning::x\nlast ##\u200b[error]y"
+	if out.String() != want {
+		t.Errorf("got %q, want %q", out.String(), want)
+	}
+}
