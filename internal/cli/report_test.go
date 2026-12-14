@@ -500,6 +500,16 @@ func TestRedactTokenLike(t *testing.T) {
 		"example-org/new-service/.github/workflows/deploy.yml@main":                   "example-org/new-service/.github/workflows/deploy.yml@main",
 		"example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2":       "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2",
 		"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
+		// R4-1: a reusable workflow ref whose first component starts with eyJ
+		// is a path, not a JOSE header (its header segment does not decode to
+		// a JSON object), so it is kept.
+		"eyJorg/repo/.github/workflows/x.yml@v2":                                 "eyJorg/repo/.github/workflows/x.yml@v2",
+		"eyJorg/shared-workflows/.github/workflows/aws-deploy.yml@v2":            "eyJorg/shared-workflows/.github/workflows/aws-deploy.yml@v2",
+		"eyJplatform/shared-workflows/.github/workflows/aws-deploy.yml@v2":       "eyJplatform/shared-workflows/.github/workflows/aws-deploy.yml@v2",
+		"eyJorg/repo/sub/path/.github/workflows/x.yml@v2":                        "eyJorg/repo/sub/path/.github/workflows/x.yml@v2",
+		"example-org/new-service/.github/workflows/eyJdeploy.yml@v2":             "example-org/new-service/.github/workflows/eyJdeploy.yml@v2",
+		"eyJservice/.github/workflows/aws-deploy.yml@v2":                         "eyJservice/.github/workflows/aws-deploy.yml@v2",
+		"eyJorg/shared-workflows/.github/workflows/aws-deploy.yml@refs/heads/v2": "eyJorg/shared-workflows/.github/workflows/aws-deploy.yml@refs/heads/v2",
 	} {
 		if got := string(redactTokenLike([]byte(in))); got != want {
 			t.Errorf("redact(%q) = %q, want %q", in, got, want)
@@ -571,6 +581,14 @@ func TestSubOutputRedactedAndNeutralized(t *testing.T) {
 			if strings.Contains(out, tok) {
 				t.Errorf("%s %q %s: output contains the token:\n%s", c.flag, c.value, f, out)
 			}
+			// The neutralized or redacted value must be in the output, not
+			// just the dangerous form missing.
+			if strings.Contains(value, "##[") && !strings.Contains(out, "##\u200b[") {
+				t.Errorf("%s %q %s: output does not contain ##\u200b[:\n%s", c.flag, c.value, f, out)
+			}
+			if strings.Contains(value, tok) && !strings.Contains(out, RedactedToken) {
+				t.Errorf("%s %q %s: output does not contain %s:\n%s", c.flag, c.value, f, RedactedToken, out)
+			}
 			if f == "json" {
 				var v any
 				if err := json.Unmarshal([]byte(out), &v); err != nil {
@@ -591,5 +609,100 @@ func TestOutputCapAfterNeutralization(t *testing.T) {
 	var out bytes.Buffer
 	if err := c.flush(&out); err == nil || out.Len() != 0 {
 		t.Errorf("flush err=%v printed %d bytes, want too-large error and nothing printed", err, out.Len())
+	}
+}
+
+// R4-1 and R4-2: OUT-003 decides by decoding the header, not by its prefix.
+// A header is a JOSE header when it decodes (base64url or standard base64,
+// with or without '=' padding) to a JSON object that starts with '{' and has
+// an "alg" member. Whitespace may follow '{' (space, tab, LF, CR), so valid
+// headers can start with "ew" or "eyA" as well as "eyJ".
+func TestRedactByDecodedHeader(t *testing.T) {
+	redacted := map[string]string{
+		"tab after '{'":   "ewkiYWxnIjoieCJ9",
+		"LF after '{'":    "ewoiYWxnIjoieCJ9",
+		"CR after '{'":    "ew0iYWxnIjoieCJ9",
+		"space after '{'": "eyAiYWxnIjoieCJ9",
+	}
+	for name, h := range redacted {
+		for _, in := range []string{h + ".YQ.", h + ".cGF5bG9hZA.c2ln", "x-" + h + ".YQ."} {
+			if got := string(redactTokenLike([]byte(in))); strings.Contains(got, h) || !strings.Contains(got, RedactedToken) {
+				t.Errorf("%s: redact(%q) = %q, want %s", name, in, got, RedactedToken)
+			}
+		}
+	}
+	// Standard base64 and '=' padding of a short header are redacted too.
+	for _, h := range []string{"eyJhbGciOiJ4In0=", "eyJhbGciOiJ4In0"} {
+		in := h + ".YQ."
+		if got := string(redactTokenLike([]byte(in))); got != RedactedToken {
+			t.Errorf("redact(%q) = %q, want %s", in, got, RedactedToken)
+		}
+	}
+	// The header must be a JSON object with "alg": decoded bytes that are not
+	// such an object do not make a path-shaped match a token.
+	for _, in := range []string{
+		"eyJorg/repo/.github/workflows/x.yml@v2",
+		"example-org/new-service/.github/workflows/deploy.yml@main",
+	} {
+		if got := string(redactTokenLike([]byte(in))); got != in {
+			t.Errorf("redact(%q) = %q, want it kept", in, got)
+		}
+	}
+	for h, want := range map[string]bool{
+		"eyJhbGciOiJ4In0":          true,
+		"eyJhbGciOiJ4In0=":         true,
+		"ewkiYWxnIjoieCJ9":         true,
+		"ewoiYWxnIjoieCJ9":         true,
+		"ew0iYWxnIjoieCJ9":         true,
+		"eyAiYWxnIjoieCJ9":         true,
+		"eyJorg/repo":              false, // '/' is not base64url; standard decode is not JSON
+		"eyJservice":               false, // not valid base64 (length)
+		"eyJ0eXAiOiJKV1QifQ":       false, // {"typ":"JWT"}: no alg
+		"ewogICJ0eXAiOiAiSldUIgp9": false, // JSON without alg
+		"eyJhbGciOiJ4Ig":           false, // {"alg":"x" : not an object
+	} {
+		if got := headerIsJOSE(h); got != want {
+			t.Errorf("headerIsJOSE(%q) = %v, want %v", h, got, want)
+		}
+	}
+}
+
+// R4-1: claims prints a reusable workflow ref whose first component starts
+// with eyJ as written, in text and JSON.
+func TestReusableRefStartingWithEyJIsPrinted(t *testing.T) {
+	toRoot(t)
+	const uses = "eyJorg/repo/.github/workflows/x.yml@v2"
+	wf := writeTemp(t, "w.yml", "on: push\njobs:\n  call:\n    uses: "+uses+"\n    permissions: {id-token: write}\n")
+	for _, f := range []string{"text", "json"} {
+		code, out, errs := run("claims", "--workflow", wf, "--repo-facts", "testdata/repofacts/new-service-full.yaml", "--format", f)
+		if code != 0 || !strings.Contains(out, uses) || strings.Contains(out, RedactedToken) {
+			t.Errorf("%s: exit %d, ref not printed as written %q\n%s", f, code, errs, out)
+		}
+	}
+}
+
+// R4-3: the error "event %q needs a ref" that sub prints on stderr goes
+// through OUT-003 and OUT-004 like the reports on stdout.
+func TestSubEventErrorSanitized(t *testing.T) {
+	toRoot(t)
+	tok := "eyJ" + "hbGciOiJub25lIiwidHlwIjoiSldUIn0.c3ludGhldGljIHBheWxvYWQ.c2ln"
+	for _, c := range []struct{ event, want string }{
+		{"push##[error]x", "push##\u200b[error]x"},
+		{"push" + tok, "push" + RedactedToken},
+		{"push\n##[warning]y", "push\\n##\u200b[warning]y"},
+		{"deployment", "deployment"},
+	} {
+		for _, f := range []string{"text", "json"} {
+			code, out, errs := run("sub", "--repo-facts", "testdata/repofacts/new-service-full.yaml", "--event", c.event, "--format", f)
+			if code != 2 || out != "" {
+				t.Errorf("%q %s: exit %d, stdout %q", c.event, f, code, out)
+			}
+			if strings.Contains(errs, "##[") || strings.Contains(errs, tok) {
+				t.Errorf("%q %s: stderr not sanitized: %q", c.event, f, errs)
+			}
+			if !strings.Contains(errs, `event "`+c.want+`" needs a ref`) {
+				t.Errorf("%q %s: stderr %q, want it to contain event %q", c.event, f, errs, c.want)
+			}
+		}
 	}
 }
