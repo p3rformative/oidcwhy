@@ -1,0 +1,451 @@
+name: action-test
+
+# Runs the composite action in action.yml against the synthetic fixtures.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # B-3: the Action's steps run with "shell: bash", which the runner
+      # starts as "bash --noprofile --norc -eo pipefail". This step uses the
+      # same shell, so on macOS it shows which bash the Action runs under.
+      - name: bash version on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          echo "BASH_VERSION=$BASH_VERSION"
+          if [ "${BASH_VERSINFO[0]}" != 3 ]; then
+            echo "::error::expected bash major version 3 on macOS, got $BASH_VERSION. The script of action.yml is written for bash 3.2, the bash of the macOS runners, and this job is what checks it. If the runner image now ships bash 4 or newer as bash, see the runner image notes and check that no other bash comes first in PATH; then either keep a bash 3.2 for the action (/bin/bash) or update this check and the bash 3.2 notes in README.md."
+            exit 1
+          fi
+
+      - name: SARIF for a workflow whose policy denies it
+        id: deny
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: deny.sarif
+          fail-on-findings: "false"
+
+      - name: The report is the golden SARIF and the exit code is 1
+        env:
+          EXIT_CODE: ${{ steps.deny.outputs.exit-code }}
+          REPORT: ${{ steps.deny.outputs.report }}
+        run: |
+          test "$EXIT_CODE" = 1
+          test "$REPORT" = deny.sarif
+          diff -u testdata/golden/explain-readme-workflow.sarif deny.sarif
+
+      - name: ALLOW from decoded claims, text to the log
+        id: allow
+        uses: ./
+        with:
+          policy: testdata/policies/immutable-any-ref.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          claims: testdata/claims/decoded.json
+          format: text
+          output: ""
+
+      - name: Findings fail the step by default
+        id: fails
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/terraform/state.json
+          claims: testdata/claims/pull-request.json
+          format: json
+          output: findings.json
+
+      - name: Input errors fail the step
+        id: inputerror
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/does-not-exist.json
+          claims: testdata/claims/decoded.json
+
+      - name: ALLOW with fail-on-findings false, JSON to a file
+        id: allowfile
+        uses: ./
+        with:
+          policy: testdata/policies/immutable-any-ref.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          claims: testdata/claims/decoded.json
+          format: json
+          output: allow.json
+          fail-on-findings: "false"
+
+      - name: Prepare files for the output and log checks
+        run: |
+          printf 'previous report\n' > keep.sarif
+          ln -s "$RUNNER_TEMP" link-out
+          printf 'final target\n' > final-target.txt
+          ln -s final-target.txt final-link.sarif
+          printf 'previous report\n' > mode600.sarif
+          chmod 600 mode600.sarif
+          printf 'previous report\n' > mode664.sarif
+          chmod 664 mode664.sarif
+          # A policy whose values hold workflow commands after a line break
+          # (\n), after a carriage return (\r), after a byte order mark
+          # (\ufeff), and the older ##[ form at the start and in the middle
+          # of a line (synthetic).
+          cat > inject-policy.json <<'JSON'
+          {"Version":"2012-10-17","Statement":[{"Sid":"S","Effect":"Allow",
+           "Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},
+           "Action":"sts:AssumeRoleWithWebIdentity",
+           "Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"x\n::error::injected\r::warning::injected",
+            "token.actions.githubusercontent.com:aud\n  ::notice::injected":"sts.amazonaws.com",
+            "token.actions.githubusercontent.com:job_workflow_ref":"text ##[error]injected-mid",
+            "token.actions.githubusercontent.com:ref":"x\n##[error]injected-start",
+            "token.actions.githubusercontent.com:environment":"x\n\ufeff::error::injected-bom",
+            "token.actions.githubusercontent.com:actor":"x\r\n::error::injected-crlf"}}}]}
+          JSON
+
+      - name: Shell metacharacters in inputs are passed as plain arguments
+        id: meta
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: 'arn:aws:iam::123456789012:role/x;touch meta-1;$(touch meta-2)`touch meta-3`'
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          ref: 'refs/heads/main" && touch meta-4 && echo "'
+          output: meta.sarif
+          fail-on-findings: "false"
+
+      - name: Workflow commands in policy values, text to the log
+        id: inject
+        uses: ./
+        with:
+          policy: inject-policy.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          claims: testdata/claims/decoded.json
+          format: text
+          output: ""
+          fail-on-findings: "false"
+
+      - name: An input error does not touch an existing report
+        id: keep
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/does-not-exist.json
+          claims: testdata/claims/decoded.json
+          output: keep.sarif
+
+      - name: Output in a directory that does not exist
+        id: nodir
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: no-such-dir/report.sarif
+
+      - name: Output through a symbolic link out of the workspace
+        id: linkout
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: link-out/report.sarif
+
+      - name: Output with ..
+        id: dotdot
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: testdata/../dotdot.sarif
+
+      - name: Absolute output
+        id: absolute
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: /tmp/absolute.sarif
+
+      - name: Output with a line break
+        id: newline
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: "first.sarif\nreport=second.sarif"
+
+      - name: Output with a carriage return
+        id: carriage
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          claims: testdata/claims/decoded.json
+          output: "first.sarif\rsecond.sarif"
+
+      - name: Check exit codes and outcomes
+        env:
+          ALLOW_CODE: ${{ steps.allow.outputs.exit-code }}
+          ALLOWFILE_CODE: ${{ steps.allowfile.outputs.exit-code }}
+          ALLOWFILE_OUTCOME: ${{ steps.allowfile.outcome }}
+          ALLOWFILE_REPORT: ${{ steps.allowfile.outputs.report }}
+          FAILS_CODE: ${{ steps.fails.outputs.exit-code }}
+          FAILS_OUTCOME: ${{ steps.fails.outcome }}
+          ERROR_CODE: ${{ steps.inputerror.outputs.exit-code }}
+          ERROR_OUTCOME: ${{ steps.inputerror.outcome }}
+          META_CODE: ${{ steps.meta.outputs.exit-code }}
+          INJECT_CODE: ${{ steps.inject.outputs.exit-code }}
+          KEEP_CODE: ${{ steps.keep.outputs.exit-code }}
+          KEEP_REPORT: ${{ steps.keep.outputs.report }}
+          NODIR_CODE: ${{ steps.nodir.outputs.exit-code }}
+          NODIR_OUTCOME: ${{ steps.nodir.outcome }}
+          NODIR_REPORT: ${{ steps.nodir.outputs.report }}
+          LINKOUT_CODE: ${{ steps.linkout.outputs.exit-code }}
+          DOTDOT_CODE: ${{ steps.dotdot.outputs.exit-code }}
+          ABSOLUTE_CODE: ${{ steps.absolute.outputs.exit-code }}
+          NEWLINE_CODE: ${{ steps.newline.outputs.exit-code }}
+          NEWLINE_OUTCOME: ${{ steps.newline.outcome }}
+          NEWLINE_REPORT: ${{ steps.newline.outputs.report }}
+          CARRIAGE_CODE: ${{ steps.carriage.outputs.exit-code }}
+          CARRIAGE_OUTCOME: ${{ steps.carriage.outcome }}
+          CARRIAGE_REPORT: ${{ steps.carriage.outputs.report }}
+        run: |
+          test "$ALLOW_CODE" = 0
+          test "$ALLOWFILE_CODE" = 0
+          test "$ALLOWFILE_OUTCOME" = success
+          test "$ALLOWFILE_REPORT" = allow.json
+          grep -q '"verdict": "ALLOW"' allow.json
+          test "$FAILS_CODE" = 1
+          test "$FAILS_OUTCOME" = failure
+          test "$ERROR_CODE" = 2
+          test "$ERROR_OUTCOME" = failure
+          grep -q '"verdict": "DENY"' findings.json
+          # Metacharacters: nothing ran; the role ARN is not a role ARN, so the
+          # result is a finding or an input error, never a shell command.
+          case "$META_CODE" in 1|2) ;; *) exit 1 ;; esac
+          for f in meta-1 meta-2 meta-3 meta-4; do test ! -e "$f"; done
+          test "$INJECT_CODE" = 1
+          test "$KEEP_CODE" = 2
+          test -z "$KEEP_REPORT"
+          test "$(cat keep.sarif)" = "previous report"
+          test "$NODIR_CODE" = 2
+          test "$NODIR_OUTCOME" = failure
+          test -z "$NODIR_REPORT"
+          test ! -e no-such-dir
+          test "$LINKOUT_CODE" = 2
+          test ! -e "$RUNNER_TEMP/report.sarif"
+          test "$DOTDOT_CODE" = 2
+          test ! -e dotdot.sarif
+          test "$ABSOLUTE_CODE" = 2
+          test ! -e /tmp/absolute.sarif
+          test "$NEWLINE_CODE" = 2
+          test "$NEWLINE_OUTCOME" = failure
+          test -z "$NEWLINE_REPORT"
+          test ! -e first.sarif
+          test ! -e second.sarif
+          test "$CARRIAGE_CODE" = 2
+          test "$CARRIAGE_OUTCOME" = failure
+          test -z "$CARRIAGE_REPORT"
+          test -z "$(find . -maxdepth 1 -name 'first.sarif*' -print | head -n 1)"
+          # No temporary report is left behind.
+          test -z "$(find . -name '.oidcwhy-report.*' -print | head -n 1)"
+
+      - name: The text report holds no workflow command
+        run: |
+          set +e
+          "$RUNNER_TEMP/oidcwhy-bin/oidcwhy" explain --policy inject-policy.json \
+            --role-arn arn:aws:iam::123456789012:role/example-deploy \
+            --claims testdata/claims/decoded.json --format text > inject.txt
+          test "$?" = 1 || exit 1
+          set -e
+          for what in injected-mid injected-start injected-bom injected-crlf; do
+            grep -q "$what" inject.txt
+          done
+          python3 - inject.txt <<'PY'
+          import re, sys
+          data = open(sys.argv[1], encoding="utf-8").read()
+          bad = []
+          # ##[ (the older command form) in any position of any line.
+          if "##[" in data:
+              bad.append("unescaped ##[")
+          # A carriage return would start a new line for the runner.
+          if "\r" in data:
+              bad.append("raw carriage return")
+          # :: at the start of a line, after whitespace or a byte order mark.
+          for line in re.split(r"\r\n|\r|\n", data):
+              if re.match(r"^[\s\ufeff]*::", line):
+                  bad.append("workflow command line: " + line[:60])
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("no workflow command in the report")
+          PY
+
+      - name: An unexpected exit code is not an input error
+        run: |
+          # Run the "Run oidcwhy explain" script of action.yml the way the
+          # runner does (bash -e -o pipefail) with stand-ins for the binary
+          # that exit with codes oidcwhy never uses, or are missing.
+          awk '/^      id: run$/ {f=1} f && /^      run: \|$/ {r=1; next} r { if ($0 ~ /^        / || $0 == "") print substr($0, 9); else exit }' action.yml > run-step.sh
+          test -s run-step.sh
+          for code in 3 126 127 137 143 none; do
+            rt="$(mktemp -d)"
+            mkdir "$rt/oidcwhy-bin"
+            if [ "$code" != none ]; then
+              printf '#!/bin/sh\necho partial report\nexit %s\n' "$code" > "$rt/oidcwhy-bin/oidcwhy"
+              chmod +x "$rt/oidcwhy-bin/oidcwhy"
+            fi
+            # Each stand-in runs with output set to a file and with output empty
+            # (the report goes to the log). With output set, the script opens
+            # the directory of output, which failed on bash 3.2 before round 3.
+            for out in keep-exit.sarif ""; do
+              printf 'previous report\n' > keep-exit.sarif
+              : > "$rt/github-output"
+              set +e
+              env RUNNER_TEMP="$rt" GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$rt/github-output" \
+                OIDCWHY_POLICY=p OIDCWHY_CLAIMS=c OIDCWHY_FORMAT=sarif OIDCWHY_OUTPUT="$out" \
+                OIDCWHY_FAIL_ON_FINDINGS=true OIDCWHY_WORKFLOWS= OIDCWHY_REPO_FACTS= OIDCWHY_CALLED= \
+                OIDCWHY_REF= OIDCWHY_ROLE_ARN= OIDCWHY_TF_ADDRESS= \
+                bash --noprofile --norc -e -o pipefail run-step.sh > "$rt/log" 2>&1
+              got=$?
+              set -e
+              want="$code"; [ "$code" = none ] && want=127
+              test "$got" = "$want"
+              grep -q "unexpected exit code $want" "$rt/log"
+              if grep -q "input error" "$rt/log"; then exit 1; fi
+              grep -qx "exit-code=$want" "$rt/github-output"
+              if grep -q '^report=' "$rt/github-output"; then exit 1; fi
+              test "$(cat keep-exit.sarif)" = "previous report"
+              test -z "$(find . -maxdepth 1 -name '.oidcwhy-report.*' -print | head -n 1)"
+            done
+          done
+
+      - name: A DENY fails the step when fail-on-findings is true
+        id: denyfails
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: deny-fails.sarif
+          fail-on-findings: "true"
+
+      - name: The DENY step failed and reported exit-code 1
+        env:
+          DENYFAILS_CODE: ${{ steps.denyfails.outputs.exit-code }}
+          DENYFAILS_OUTCOME: ${{ steps.denyfails.outcome }}
+          DENYFAILS_REPORT: ${{ steps.denyfails.outputs.report }}
+        run: |
+          test "$DENYFAILS_OUTCOME" = failure
+          test "$DENYFAILS_CODE" = 1
+          test "$DENYFAILS_REPORT" = deny-fails.sarif
+          diff -u testdata/golden/explain-readme-workflow.sarif deny-fails.sarif
+
+      - name: Output is a symbolic link (final path component)
+        id: finallink
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: final-link.sarif
+          fail-on-findings: "false"
+
+      - name: The report keeps the mode of an existing file (600)
+        id: mode600
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: mode600.sarif
+          fail-on-findings: "false"
+
+      - name: The report keeps the mode of an existing file (664)
+        id: mode664
+        uses: ./
+        with:
+          policy: testdata/policies/legacy-sub.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          workflows: |
+            testdata/workflows/readme/.github/workflows/deploy.yml
+          repo-facts: testdata/repofacts/new-service-full.yaml
+          output: mode664.sarif
+          fail-on-findings: "false"
+
+      - name: Check the symbolic link in the final component and the report modes
+        env:
+          FINALLINK_CODE: ${{ steps.finallink.outputs.exit-code }}
+          FINALLINK_OUTCOME: ${{ steps.finallink.outcome }}
+          FINALLINK_REPORT: ${{ steps.finallink.outputs.report }}
+        run: |
+          # The permission mode from the permission string of "ls -ld",
+          # which is the same on Linux and macOS.
+          mode() {
+            perms=$(ls -ld -- "$1" 2>/dev/null) || perms=""
+            perms=${perms%% *}
+            case "$perms" in
+              -[r-][w-][x-][r-][w-][x-][r-][w-][x-]*) ;;
+              *) echo ""; return ;;
+            esac
+            out=""
+            for i in 1 2 3; do
+              d=0
+              k=$(( 3 * i - 2 ))
+              [ "${perms:$k:1}" = r ] && d=$(( d + 4 ))
+              [ "${perms:$(( k + 1 )):1}" = w ] && d=$(( d + 2 ))
+              [ "${perms:$(( k + 2 )):1}" = x ] && d=$(( d + 1 ))
+              out="$out$d"
+            done
+            echo "$out"
+          }
+          # A symbolic link as the output file itself is an input error, and
+          # the file it points to is not written.
+          test "$FINALLINK_CODE" = 2
+          test "$FINALLINK_OUTCOME" = failure
+          test -z "$FINALLINK_REPORT"
+          test -L final-link.sarif
+          test "$(cat final-target.txt)" = "final target"
+          # An existing report keeps its mode; a new report is readable by all.
+          test "$(mode mode600.sarif)" = 600
+          test "$(mode mode664.sarif)" = 664
+          test "$(mode deny.sarif)" = 644
+          test -z "$(find . -name '.oidcwhy-report.*' -print | head -n 1)"
