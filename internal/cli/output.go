@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -70,14 +72,42 @@ var pathComponent = regexp.MustCompile(`^\.?[A-Za-z0-9]{1,16}(?:[-_][A-Za-z0-9]{
 // path component.
 func pathLike(m string) bool {
 	for _, piece := range strings.FieldsFunc(m, func(r rune) bool { return r == '/' || r == '.' }) {
-		// "eyJ" is the base64 of '{"', the start of a JSON object: the start of
-		// a JOSE header. A piece that starts with it is never treated as a
-		// path component, however short it is ({"alg":"x"} is 15 characters).
-		if strings.HasPrefix(piece, "eyJ") || !pathComponent.MatchString(piece) {
+		if !pathComponent.MatchString(piece) {
 			return false
 		}
 	}
 	return true
+}
+
+// decodeHeader decodes the header segment of a token-like match. The JOSE
+// header is base64url (RFC 7515, section 2), but the token pattern also
+// accepts the standard alphabet, so both are tried: base64url first, then
+// standard base64. Padding with '=' is optional in both. It returns false
+// when the segment is not valid base64 in either alphabet.
+func decodeHeader(h string) ([]byte, bool) {
+	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
+		if b, err := enc.DecodeString(h); err == nil {
+			return b, true
+		}
+	}
+	return nil, false
+}
+
+// headerIsJOSE reports whether the header segment h decodes to a JSON
+// object whose first byte is '{' and that has an "alg" member (OUT-003).
+// The JSON may have whitespace after '{' (space, tab, LF or CR), so the
+// base64 of the header can start with "eyJ", "eyA" or "ew".
+func headerIsJOSE(h string) bool {
+	b, ok := decodeHeader(h)
+	if !ok || len(b) == 0 || b[0] != '{' {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(b, &obj) != nil {
+		return false
+	}
+	_, ok = obj["alg"]
+	return ok
 }
 
 // RedactedToken replaces token-like text in every report (OUT-003).
@@ -91,10 +121,13 @@ func redactTokenLike(p []byte) []byte {
 		return p
 	}
 	return tokenLike.ReplaceAllFunc(p, func(m []byte) []byte {
-		if pathLike(string(m)) {
-			return m
+		// A match whose header decodes to a JOSE header is a token, even if
+		// its pieces look like path components (a short invented alg).
+		header, _, _ := strings.Cut(string(m), ".")
+		if headerIsJOSE(header) || !pathLike(string(m)) {
+			return []byte(RedactedToken)
 		}
-		return []byte(RedactedToken)
+		return m
 	})
 }
 
