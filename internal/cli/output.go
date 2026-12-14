@@ -81,25 +81,45 @@ func pathLike(m string) bool {
 
 // decodeHeader decodes the header segment of a token-like match. The JOSE
 // header is base64url (RFC 7515, section 2), but the token pattern also
-// accepts the standard alphabet, so both are tried: base64url first, then
-// standard base64. Padding with '=' is optional in both. It returns false
-// when the segment is not valid base64 in either alphabet.
+// accepts the standard alphabet, and a header can mix the two. Each '-' is
+// read as '+' and each '_' as '/', so one decoding covers base64url,
+// standard base64 and a mix of both, and the '=' padding at the end is
+// optional. It returns false when the segment is not valid base64.
 func decodeHeader(h string) ([]byte, bool) {
-	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
-		if b, err := enc.DecodeString(h); err == nil {
-			return b, true
+	h = strings.TrimRight(h, "=")
+	src := make([]byte, len(h))
+	for i := 0; i < len(h); i++ {
+		switch c := h[i]; c {
+		case '-':
+			src[i] = '+'
+		case '_':
+			src[i] = '/'
+		default:
+			src[i] = c
 		}
 	}
-	return nil, false
+	dst := make([]byte, base64.RawStdEncoding.DecodedLen(len(src)))
+	n, err := base64.RawStdEncoding.Decode(dst, src)
+	if err != nil {
+		return nil, false
+	}
+	return dst[:n], true
 }
 
 // headerIsJOSE reports whether the header segment h decodes to a JSON
-// object whose first byte is '{' and that has an "alg" member (OUT-003).
-// The JSON may have whitespace after '{' (space, tab, LF or CR), so the
-// base64 of the header can start with "eyJ", "eyA" or "ew".
+// object whose first byte is '{' and that has a member named exactly "alg"
+// (OUT-003). "alg" is required by RFC 7515, section 4.1.1, and member names
+// are case-sensitive, so "ALG" does not count. The JSON may have whitespace
+// after '{' (space, tab, LF or CR), so the base64 of the header can start
+// with "eyJ", "eyA" or "ew".
 func headerIsJOSE(h string) bool {
 	b, ok := decodeHeader(h)
 	if !ok || len(b) == 0 || b[0] != '{' {
+		return false
+	}
+	// The key can be written with escapes ("\u0061lg"), which contain a
+	// backslash; without "alg" or a backslash in the bytes there is no "alg".
+	if !bytes.Contains(b, []byte("alg")) && !bytes.Contains(b, []byte(`\u`)) {
 		return false
 	}
 	var obj map[string]json.RawMessage
@@ -108,6 +128,52 @@ func headerIsJOSE(h string) bool {
 	}
 	_, ok = obj["alg"]
 	return ok
+}
+
+// maxHeaderCandidates is how many places of one match are tried as the start
+// of a JOSE header.
+const maxHeaderCandidates = 8
+
+// headerStart returns where a JOSE header starts in the token-like match m,
+// or -1. A match can start before the token: the pattern starts at any "ey"
+// or "ew", so for "key/eyJ..." or "example-org/new-service/eyJ..." the match
+// is "ey/eyJ..." or "ew-service/eyJ...". The header is therefore tried at
+// each place that can start the base64 of a JSON object ("eyJ", "eyA", "ewk",
+// "ewo" or "ew0": '{' followed by '"' or by space, tab, LF or CR) and that
+// has a '.' after it, up to maxHeaderCandidates places. When a match has more
+// places than that and none of the first ones is a header, the second result
+// is true: the match is then redacted, because it cannot be told apart from a
+// token with a long prefix.
+func headerStart(m string) (start int, tooMany bool) {
+	tried := 0
+	for i := 0; i+3 <= len(m); i++ {
+		if m[i] != 'e' || !startsJSONObject(m[i:i+3]) {
+			continue
+		}
+		j := strings.IndexByte(m[i:], '.')
+		if j < 0 {
+			break
+		}
+		if tried == maxHeaderCandidates {
+			return -1, true
+		}
+		tried++
+		if headerIsJOSE(m[i : i+j]) {
+			return i, false
+		}
+	}
+	return -1, false
+}
+
+// startsJSONObject reports whether p, three base64 characters, can start the
+// base64 of a JSON object: '{' then '"' ("eyJ"), space ("eyA") or tab, LF or
+// CR ("ewk", "ewo", "ew0").
+func startsJSONObject(p string) bool {
+	switch p {
+	case "eyJ", "eyA", "ewk", "ewo", "ew0":
+		return true
+	}
+	return false
 }
 
 // RedactedToken replaces token-like text in every report (OUT-003).
@@ -121,10 +187,15 @@ func redactTokenLike(p []byte) []byte {
 		return p
 	}
 	return tokenLike.ReplaceAllFunc(p, func(m []byte) []byte {
-		// A match whose header decodes to a JOSE header is a token, even if
-		// its pieces look like path components (a short invented alg).
-		header, _, _ := strings.Cut(string(m), ".")
-		if headerIsJOSE(header) || !pathLike(string(m)) {
+		s := string(m)
+		// A match with a JOSE header is a token, even if its pieces look like
+		// path components (a short invented alg). Text before the header is
+		// kept.
+		start, tooMany := headerStart(s)
+		if start >= 0 {
+			return append(append(make([]byte, 0, start+len(RedactedToken)), m[:start]...), RedactedToken...)
+		}
+		if tooMany || !pathLike(s) {
 			return []byte(RedactedToken)
 		}
 		return m
@@ -154,6 +225,37 @@ func (c *cappedBuffer) flush(stdout io.Writer) error {
 // JSON of sub.
 func sanitizeOutput(b []byte) []byte {
 	return neutralizeCommands(redactTokenLike(b))
+}
+
+// sanitizingWriter applies OUT-003 and OUT-004 to what is written to it, one
+// line at a time: it holds the text until a line is complete, so a token or
+// a "::" is never split between two writes, and flush writes what is left.
+// It is the stderr of Run.
+type sanitizingWriter struct {
+	w   io.Writer
+	buf []byte
+}
+
+func (s *sanitizingWriter) Write(p []byte) (int, error) {
+	s.buf = append(s.buf, p...)
+	for {
+		i := bytes.IndexByte(s.buf, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		line := s.buf[:i+1]
+		s.buf = s.buf[i+1:]
+		if _, err := s.w.Write(sanitizeOutput(line)); err != nil {
+			return len(p), err
+		}
+	}
+}
+
+func (s *sanitizingWriter) flush() {
+	if len(s.buf) > 0 {
+		s.w.Write(sanitizeOutput(s.buf))
+		s.buf = nil
+	}
 }
 
 // neutralizeCommands keeps a report from carrying workflow commands when a
