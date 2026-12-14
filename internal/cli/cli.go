@@ -99,6 +99,14 @@ func thousands(n int) string {
 
 // Run executes the CLI and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
+	// Every line on stderr goes through OUT-003 and OUT-004, because many
+	// messages quote input: a file name, an event, a value from a file.
+	errw := &sanitizingWriter{w: stderr}
+	defer errw.flush()
+	return dispatch(args, stdout, errw)
+}
+
+func dispatch(args []string, stdout, stderr io.Writer) int {
 	// Reject a token anywhere on the command line before anything can echo
 	// it: command names, flag names, flag values, and file paths.
 	for _, a := range args {
@@ -169,9 +177,7 @@ func runSub(args []string, stdout, stderr io.Writer) int {
 	ctx := subclaim.Context{Event: *event, Ref: *ref, Environment: *env}
 	pred, err := subclaim.Predict(facts, ctx)
 	if err != nil {
-		// R4-3: this error quotes --event, so it goes through OUT-003 and
-		// OUT-004 like the reports on stdout.
-		stderr.Write(sanitizeOutput([]byte(fmt.Sprintln("oidcwhy sub:", err))))
+		fmt.Fprintln(stderr, "oidcwhy sub:", err)
 		return exitInput
 	}
 	if *format == "json" {
