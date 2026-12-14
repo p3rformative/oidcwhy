@@ -170,7 +170,9 @@ func runSub(args []string, stdout, stderr io.Writer) int {
 	ctx := subclaim.Context{Event: *event, Ref: *ref, Environment: *env}
 	pred, err := subclaim.Predict(facts, ctx)
 	if err != nil {
-		fmt.Fprintln(stderr, "oidcwhy sub:", err)
+		// R4-3: this error quotes --event, so it goes through OUT-003 and
+		// OUT-004 like the reports on stdout.
+		stderr.Write(sanitizeOutput([]byte(fmt.Sprintln("oidcwhy sub:", err))))
 		return exitInput
 	}
 	if *format == "json" {
