@@ -26,6 +26,19 @@ jobs:
         with:
           persist-credentials: false
 
+      # B-3: the Action's steps run with "shell: bash", which the runner
+      # starts as "bash --noprofile --norc -eo pipefail". This step uses the
+      # same shell, so on macOS it shows which bash the Action runs under.
+      - name: bash version on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          echo "BASH_VERSION=$BASH_VERSION"
+          if [ "${BASH_VERSINFO[0]}" != 3 ]; then
+            echo "::error::expected bash major version 3 on macOS, got $BASH_VERSION"
+            exit 1
+          fi
+
       - name: SARIF for a workflow whose policy denies it
         id: deny
         uses: ./

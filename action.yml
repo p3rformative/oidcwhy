@@ -225,8 +225,10 @@ runs:
         fi
 
         bin="$RUNNER_TEMP/oidcwhy-bin/oidcwhy"
+        # Close the directory descriptor (fd 9) for oidcwhy: "9<&-" applies
+        # to the child only, so the shell keeps fd 9 for the cleanup.
         if [ -n "$tmp" ]; then
-          "$bin" "${args[@]}" > "$tmp"
+          "$bin" "${args[@]}" 9<&- > "$tmp"
           code=$?
           if [ "$code" -le 1 ]; then
             mv -f -- "$tmp" "$target" || fail "cannot write output"
@@ -234,7 +236,7 @@ runs:
             echo "report=$OIDCWHY_OUTPUT" >> "$GITHUB_OUTPUT"
           fi
         else
-          "$bin" "${args[@]}"
+          "$bin" "${args[@]}" 9<&-
           code=$?
         fi
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
