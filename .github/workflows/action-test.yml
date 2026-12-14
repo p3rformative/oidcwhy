@@ -35,7 +35,7 @@ jobs:
         run: |
           echo "BASH_VERSION=$BASH_VERSION"
           if [ "${BASH_VERSINFO[0]}" != 3 ]; then
-            echo "::error::expected bash major version 3 on macOS, got $BASH_VERSION"
+            echo "::error::expected bash major version 3 on macOS, got $BASH_VERSION. The script of action.yml is written for bash 3.2, the bash of the macOS runners, and this job is what checks it. If the runner image now ships bash 4 or newer as bash, see the runner image notes and check that no other bash comes first in PATH; then either keep a bash 3.2 for the action (/bin/bash) or update this check and the bash 3.2 notes in README.md."
             exit 1
           fi
 
