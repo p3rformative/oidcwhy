@@ -40,6 +40,7 @@ Tri-state values (`applies`, `result`) are the strings `"true"`, `"false"` or `"
 | `called_job` | string, optional | Job ID inside the called reusable workflow. |
 | `uses` | string, optional | The job's `uses` value, for a job that calls a reusable workflow. |
 | `event` | string, optional | Trigger. |
+| `pr_from_fork` | boolean, optional | True when the context describes a pull request from a fork (`--pr-from-fork`, FORK-001 in [rules.md](rules.md)). |
 | `ref` | string, optional | The predicted ref, when there is exactly one. |
 | `environment` | string, optional | The predicted environment, when there is exactly one. |
 | `id_token` | string, optional | The job's `id-token` permission as predicted, with the rule behind it in `id_token_rule`. |
