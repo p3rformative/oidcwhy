@@ -32,9 +32,9 @@ var usage = fmt.Sprintf(`oidcwhy: which claim fails, and why.
 
 Usage:
   oidcwhy sub --repo-facts FILE --event EVENT [--ref REF] [--environment NAME] [--format text|json]
-  oidcwhy claims --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF] [--format text|json]
+  oidcwhy claims --workflow FILE [--workflow FILE ...] --repo-facts FILE [--called USES=FILE ...] [--ref REF] [--pr-from-fork] [--format text|json]
   oidcwhy explain --policy FILE [--tf-address ADDRESS] [--role-arn ARN] --workflow FILE [--workflow FILE ...] --repo-facts FILE
-                  [--called USES=FILE ...] [--ref REF] [--format text|json|sarif]
+                  [--called USES=FILE ...] [--ref REF] [--pr-from-fork] [--format text|json|sarif]
   oidcwhy explain --policy FILE [--tf-address ADDRESS] [--role-arn ARN] --claims FILE [--format text|json|sarif]
   oidcwhy lint [--policy FILE [--tf-address ADDRESS]] [--workflow FILE ... --repo-facts FILE [--called USES=FILE ...]]
   oidcwhy version
@@ -43,6 +43,9 @@ Commands:
   sub       Predict the default OIDC "sub" claim for one job context.
   claims    Predict a documented subset of the OIDC claims of every job x trigger x
             environment x ref in workflows (at most %s contexts per run).
+            --pr-from-fork describes pull request events as pull requests from
+            a fork: same claims, and id-token is unknown where GitHub may make
+            it read only (docs/rules.md, FORK-001 to FORK-003).
   explain   Check those claims, or decoded claims from --claims (never a token),
             against an IAM trust policy, using a documented subset of IAM. Says which
             condition fails and why. Without the role's ARN (--role-arn, Role.Arn in

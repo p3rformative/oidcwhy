@@ -46,6 +46,7 @@ type jsonContext struct {
 	CalledJob       string          `json:"called_job,omitempty"`
 	Uses            string          `json:"uses,omitempty"`
 	Event           string          `json:"event,omitempty"`
+	PRFromFork      bool            `json:"pr_from_fork,omitempty"`
 	Ref             string          `json:"ref,omitempty"`
 	Environment     string          `json:"environment,omitempty"`
 	IDToken         string          `json:"id_token,omitempty"`
@@ -170,7 +171,7 @@ func clipValues(vals []string) ([]string, int) {
 func toJSONContext(p iam.Policy, o explain.Outcome) jsonContext {
 	c := o.Context
 	jc := jsonContext{
-		Workflow: clip(c.Workflow), Job: clip(c.Job), CalledJob: clip(c.CalledJob), Uses: clip(c.Uses), Event: clip(c.Event),
+		Workflow: clip(c.Workflow), Job: clip(c.Job), CalledJob: clip(c.CalledJob), Uses: clip(c.Uses), Event: clip(c.Event), PRFromFork: c.PRFromFork,
 		Ref: clip(predicted(c, "ref")), Environment: clip(predicted(c, "environment")),
 		IDToken: clip(string(c.IDToken)), IDTokenRule: c.IDTokenRule, Notes: clipAll(c.Notes),
 	}
@@ -381,6 +382,9 @@ func sarifMessage(r report, o explain.Outcome) string {
 			job += " -> " + clip(c.CalledJob)
 		}
 		fmt.Fprintf(&b, ". Context: job %s, event %s", job, clip(c.Event))
+		if c.PRFromFork {
+			b.WriteString(", pull request from a fork")
+		}
 		if v := predicted(c, "ref"); v != "" {
 			fmt.Fprintf(&b, ", ref %s", clip(v))
 		}
