@@ -1,0 +1,32 @@
+# Synthetic workflow for the pull-request-from-a-fork tests (FORK-001 to FORK-003).
+# Not run by GitHub (outside the repo-root .github/).
+name: PR checks
+on:
+  pull_request:
+  pull_request_target:
+    types: [opened]
+  pull_request_review:
+  push:
+    branches: [main]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@0123456789abcdef0123456789abcdef01234567
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/example-plan
+          aws-region: us-east-1
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: echo lint
+  shared:
+    uses: example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2
+    permissions:
+      id-token: write
+      contents: read

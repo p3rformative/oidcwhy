@@ -59,6 +59,7 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 	format := fs.String("format", "text", "text, json or sarif")
 	claimsPath := fs.String("claims", "", "decoded claims (JSON or YAML), never a token")
 	roleARN := fs.String("role-arn", "", "ARN of the role the trust policy belongs to (checks the provider's account)")
+	fork := fs.Bool("pr-from-fork", false, "describe pull request events as pull requests from a fork (FORK-001)")
 	fail := func(msg any) int { fmt.Fprintln(stderr, "oidcwhy explain:", msg); return exitInput }
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -72,8 +73,8 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 		return fail("unexpected argument(s); use flags only")
 	case *policyPath == "":
 		return fail("--policy is required")
-	case *claimsPath != "" && (len(wfPaths) > 0 || len(calledArgs) > 0 || *factsPath != "" || *ref != ""):
-		return fail("--claims cannot be combined with --workflow, --called, --repo-facts or --ref")
+	case *claimsPath != "" && (len(wfPaths) > 0 || len(calledArgs) > 0 || *factsPath != "" || *ref != "" || *fork):
+		return fail("--claims cannot be combined with --workflow, --called, --repo-facts, --ref or --pr-from-fork")
 	case *claimsPath == "" && len(wfPaths) == 0:
 		return fail("pass --workflow (with --repo-facts) or --claims")
 	case *claimsPath == "" && *factsPath == "":
@@ -146,7 +147,7 @@ func explainTo(args []string, stdout io.Writer, realStdout, stderr io.Writer) in
 		}
 		called[uses] = w
 	}
-	ctxs, err := claims.Predict(facts, wfs, claims.Options{Ref: *ref, Called: called})
+	ctxs, err := claims.Predict(facts, wfs, claims.Options{Ref: *ref, Called: called, PRFromFork: *fork})
 	if err != nil {
 		return fail(err)
 	}
@@ -200,7 +201,7 @@ func writeContextHeader(w io.Writer, c claims.Context) {
 	if c.CalledJob != "" {
 		job += " -> " + c.CalledJob
 	}
-	h := fmt.Sprintf("%s  job %s  event %s", c.Workflow, job, c.Event)
+	h := fmt.Sprintf("%s  job %s  event %s%s", c.Workflow, job, c.Event, forkLabel(c))
 	if v := c.Claims["ref"]; v.Status == claims.Predicted {
 		h += "  ref " + clip(v.Values[0])
 	}
