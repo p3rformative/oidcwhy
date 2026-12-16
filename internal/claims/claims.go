@@ -49,6 +49,7 @@ type Context struct {
 	CalledJob   string           `json:"called_job,omitempty"`
 	Uses        string           `json:"uses,omitempty"`
 	Event       string           `json:"event"`
+	PRFromFork  bool             `json:"pr_from_fork,omitempty"` // a pull request from a fork (FORK-001)
 	IDToken     workflow.IDToken `json:"id_token"`
 	IDTokenRule string           `json:"id_token_rule"`
 	AWSStep     bool             `json:"configure_aws_credentials_step"`
@@ -76,6 +77,10 @@ type Options struct {
 	Ref string
 	// Called maps a `uses:` string to the parsed called workflow.
 	Called map[string]workflow.Workflow
+	// PRFromFork makes the contexts of pull request events describe a pull
+	// request from a fork instead of one from a branch of the same repository
+	// (FORK-001 to FORK-003).
+	PRFromFork bool
 }
 
 // Predict returns all contexts for the given workflows. Workflows that only
@@ -115,7 +120,7 @@ func Predict(facts input.RepoFacts, wfs []workflow.Workflow, opts Options) ([]Co
 			}
 			for _, rc := range refsFor(t, facts, opts.Ref) {
 				for _, j := range w.Jobs {
-					out = append(out, jobContexts(facts, w, t, rc, j, called)...)
+					out = append(out, jobContexts(facts, w, t, rc, j, called, opts.PRFromFork)...)
 				}
 			}
 		}
@@ -230,14 +235,14 @@ func refsFor(t workflow.Trigger, f input.RepoFacts, userRef string) []refCase {
 	}
 }
 
-func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc refCase, j workflow.Job, called map[string]workflow.Workflow) []Context {
+func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc refCase, j workflow.Job, called map[string]workflow.Workflow, fork bool) []Context {
 	if j.UsesInvalid {
 		c := build(f, w, t, rc, envState{unknown: true, note: "uses is null, empty or not a string"}, nil,
 			Value{Status: Unknown, Rules: []string{"WF-001"}, Notes: []string{"uses is null, empty or not a string"}})
 		c.Job, c.UsesInvalid = j.ID, true
 		c.IDToken, c.IDTokenRule = callerGrant(w, j)
 		c.Notes = appendNote(c.Notes, "uses is null, empty or not a string; the called workflow cannot be identified")
-		finish(&c)
+		finish(&c, fork)
 		return []Context{c}
 	}
 	if j.Uses == "" {
@@ -245,7 +250,7 @@ func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc 
 		c := build(f, w, t, rc, envOf(j), j.Steps, nonReusableJWR())
 		c.Job, c.IDToken, c.IDTokenRule = j.ID, idt, rule
 		c.Notes = appendNote(c.Notes, note)
-		finish(&c)
+		finish(&c, fork)
 		return []Context{c}
 	}
 
@@ -257,7 +262,7 @@ func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc 
 		c.IDToken, c.IDTokenRule = callerGrant(w, j)
 		c.Notes = appendNote(c.Notes, "called workflow not provided; claims for its jobs are partial")
 		c.Notes = appendNote(c.Notes, callerNote(w, j))
-		finish(&c)
+		finish(&c, fork)
 		return []Context{c}
 	}
 	var out []Context
@@ -282,7 +287,7 @@ func jobContexts(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc 
 		if !cw.IsReusable() {
 			c.Notes = appendNote(c.Notes, "the called file does not declare on.workflow_call")
 		}
-		finish(&c)
+		finish(&c, fork)
 		out = append(out, c)
 	}
 	return out
@@ -493,8 +498,30 @@ func combine(grant workflow.IDToken, called workflow.Permissions) (workflow.IDTo
 	return workflow.IDTokenUnknown, "PERM-004"
 }
 
-func finish(c *Context) {
-	if c.Event == "pull_request" && c.IDToken != workflow.IDTokenNone {
+// forkReadOnlyEvents are the pull request events whose runs, for a pull
+// request from a fork, can have their write permissions changed to read only
+// (FORK-002). pull_request_target is excluded by the docs (FORK-003).
+var forkReadOnlyEvents = map[string]bool{
+	"pull_request":                true,
+	"pull_request_review":         true,
+	"pull_request_review_comment": true,
+}
+
+func finish(c *Context, fork bool) {
+	switch {
+	case fork && forkReadOnlyEvents[c.Event]:
+		c.PRFromFork = true
+		if c.IDToken != workflow.IDTokenNone {
+			c.Notes = appendNote(c.Notes, forkReadOnlyNote(c))
+			c.IDToken, c.IDTokenRule = workflow.IDTokenUnknown, "FORK-002"
+		}
+	case fork && c.Event == "pull_request_target":
+		c.PRFromFork = true
+		if c.IDToken != workflow.IDTokenNone {
+			c.Notes = appendNote(c.Notes, "pull request from a fork: GitHub does not change write permissions to read only "+
+				"for pull_request_target, so id-token is as the workflow sets it [FORK-003]; see oidcwhy lint (LINT-004)")
+		}
+	case c.Event == "pull_request" && c.IDToken != workflow.IDTokenNone:
 		c.Notes = appendNote(c.Notes, "applies to pull requests from branches of the same repository; "+
 			"for pull requests from forks the GITHUB_TOKEN is read-only, and the docs do not say whether an OIDC token can be requested")
 	}
@@ -502,6 +529,19 @@ func finish(c *Context) {
 		c.Notes = appendNote(c.Notes, "id-token is none: this job cannot request an OIDC token")
 	}
 	sort.Strings(c.Notes)
+}
+
+// forkReadOnlyNote explains FORK-002 for a context whose id-token, before the
+// fork rule, was write or unknown.
+func forkReadOnlyNote(c *Context) string {
+	n := fmt.Sprintf("pull request from a fork: the workflow gives id-token %s [%s]; GitHub changes write permissions "+
+		"to read only unless the setting \"Send write tokens to workflows from pull requests\" is selected, and an OIDC token "+
+		"requires id-token: write; oidcwhy does not read that setting, and the docs do not say what a read-only id-token allows",
+		c.IDToken, c.IDTokenRule)
+	if c.Event != "pull_request" {
+		n += "; they also do not list " + c.Event + " among the pull request events this change applies to"
+	}
+	return n
 }
 
 func appendNote(notes []string, n string) []string {

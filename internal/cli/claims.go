@@ -48,6 +48,7 @@ func claimsTo(args []string, stdout, realStdout, stderr io.Writer) int {
 	factsPath := fs.String("repo-facts", "", "repo facts file (JSON or YAML) for the calling repository")
 	ref := fs.String("ref", "", "full git ref to use wherever the workflow does not decide it")
 	format := fs.String("format", "text", "output format: text or json")
+	fork := fs.Bool("pr-from-fork", false, "describe pull request events as pull requests from a fork (FORK-001)")
 	fail := func(msg any) int { fmt.Fprintln(stderr, "oidcwhy claims:", msg); return exitInput }
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -90,7 +91,7 @@ func claimsTo(args []string, stdout, realStdout, stderr io.Writer) int {
 		}
 		called[uses] = w
 	}
-	ctxs, err := claims.Predict(facts, wfs, claims.Options{Ref: *ref, Called: called})
+	ctxs, err := claims.Predict(facts, wfs, claims.Options{Ref: *ref, Called: called, PRFromFork: *fork})
 	if err != nil {
 		return fail(err)
 	}
@@ -158,7 +159,7 @@ func writeClaimsText(w io.Writer, ctxs []claims.Context) {
 		if c.CalledJob != "" {
 			job += " -> " + c.CalledJob
 		}
-		fmt.Fprintf(w, "%s  job %s  event %s\n", c.Workflow, job, c.Event)
+		fmt.Fprintf(w, "%s  job %s  event %s%s\n", c.Workflow, job, c.Event, forkLabel(c))
 		if c.Uses != "" {
 			fmt.Fprintf(w, "  uses                 %s\n", clip(c.Uses))
 		}
@@ -184,4 +185,14 @@ func writeClaimsText(w io.Writer, ctxs []claims.Context) {
 			fmt.Fprintf(w, "  note: %s\n", n)
 		}
 	}
+}
+
+// forkLabel marks the header of a context that describes a pull request from
+// a fork (FORK-001). It is empty otherwise, so the output without
+// --pr-from-fork does not change.
+func forkLabel(c claims.Context) string {
+	if c.PRFromFork {
+		return "  pull request from a fork"
+	}
+	return ""
 }
