@@ -37,6 +37,7 @@ Usage:
                   [--called USES=FILE ...] [--ref REF] [--pr-from-fork] [--format text|json|sarif]
   oidcwhy explain --policy FILE [--tf-address ADDRESS] [--role-arn ARN] --claims FILE [--format text|json|sarif]
   oidcwhy lint [--policy FILE [--tf-address ADDRESS]] [--workflow FILE ... --repo-facts FILE [--called USES=FILE ...]]
+               [--session-tags]
   oidcwhy version
 
 Commands:
@@ -57,7 +58,10 @@ Commands:
   lint      Warn about policy conditions on claims AWS does not list for GitHub
             (workflow_ref, repo_property_*, others) and about jobs with id-token
             that run on pull_request_target. Text output only. Exit 0 if there is
-            no warning, 1 if there is any, 2 on an input error.
+            no warning, 1 if there is any, 2 on an input error. --session-tags
+            also checks configure-aws-credentials steps: session tags sent to a
+            role whose trust policy does not allow sts:TagSession, and tag and
+            session policy limits (docs/rules.md, TAG-001 and TAG-002).
   version   Print the version.
 
 --policy takes a trust policy document, the output of "aws iam get-role", or the

@@ -58,6 +58,9 @@ type Context struct {
 	UsesInvalid bool             `json:"uses_invalid,omitempty"`
 	Claims      map[string]Value `json:"claims"`
 	Notes       []string         `json:"notes,omitempty"`
+	// Steps are the job's steps (the called job's, for a reusable workflow).
+	// They are in no output; the session tag lint reads them.
+	Steps []workflow.Step `json:"-"`
 }
 
 // MaxContexts caps how many contexts one run may produce. The count is
@@ -308,7 +311,7 @@ func envOf(j workflow.Job) envState {
 
 // build fills the claims that do not depend on permissions.
 func build(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc refCase, env envState, steps []workflow.Step, jwr Value) Context {
-	c := Context{Workflow: w.Path, Event: t.Event, Claims: map[string]Value{}}
+	c := Context{Workflow: w.Path, Event: t.Event, Claims: map[string]Value{}, Steps: steps}
 	p := func(rule string, v ...string) Value {
 		return Value{Status: Predicted, Values: v, Rules: []string{rule}}
 	}

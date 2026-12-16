@@ -53,6 +53,11 @@ type Step struct {
 	With map[string]string
 	// WithNonString lists `with:` keys whose value is not a string (WF-001).
 	WithNonString map[string]bool
+	// WithBool holds the `with:` keys whose value is a YAML boolean (they are
+	// also in WithNonString). The session tag lint reads them (TAG-001).
+	WithBool map[string]bool
+	// Index is the 1-based position of the step in the job's steps list.
+	Index int
 }
 
 // Job is one entry under `jobs`.
@@ -324,7 +329,7 @@ func parseJob(id string, m map[string]any) Job {
 		j.Permissions = parsePermissions(p)
 	}
 	if steps, ok := m["steps"].([]any); ok {
-		for _, s := range steps {
+		for i, s := range steps {
 			sm, ok := s.(map[string]any)
 			if !ok {
 				continue
@@ -333,13 +338,16 @@ func parseJob(id string, m map[string]any) Job {
 			if !ok {
 				continue
 			}
-			st := Step{Uses: u, With: map[string]string{}, WithNonString: map[string]bool{}}
+			st := Step{Uses: u, With: map[string]string{}, WithNonString: map[string]bool{}, WithBool: map[string]bool{}, Index: i + 1}
 			if with, ok := sm["with"].(map[string]any); ok {
 				for k, v := range with {
 					if sv, ok := v.(string); ok {
 						st.With[k] = sv
 					} else {
 						st.WithNonString[k] = true
+						if b, ok := v.(bool); ok {
+							st.WithBool[k] = b
+						}
 					}
 				}
 			}
