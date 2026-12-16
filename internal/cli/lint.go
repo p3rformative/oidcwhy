@@ -17,6 +17,10 @@ import (
 const lintScopeNote = "scope: warnings about inputs oidcwhy cannot evaluate or that GitHub changes. A warning never\n" +
 	"changes a verdict, and this is not a security review [LINT-001 to LINT-004]"
 
+// lintTagsScopeNote replaces lintScopeNote with --session-tags.
+const lintTagsScopeNote = "scope: warnings about inputs oidcwhy cannot evaluate or that GitHub changes. A warning never\n" +
+	"changes a verdict, and this is not a security review [LINT-001 to LINT-004, TAG-001, TAG-002]"
+
 func runLint(args []string, realStdout, stderr io.Writer) int {
 	out := &cappedBuffer{}
 	code := lintTo(args, out, realStdout, stderr)
@@ -39,6 +43,7 @@ func lintTo(args []string, stdout, realStdout, stderr io.Writer) int {
 	factsPath := fs.String("repo-facts", "", "repo facts file (JSON or YAML)")
 	policyPath := fs.String("policy", "", "trust policy JSON, aws iam get-role output, or terraform show -json output")
 	tfAddress := fs.String("tf-address", "", "aws_iam_role address in terraform show -json output")
+	tags := fs.Bool("session-tags", false, "also check session tags of configure-aws-credentials steps (TAG-001, TAG-002)")
 	fail := func(msg any) int { fmt.Fprintln(stderr, "oidcwhy lint:", msg); return exitInput }
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -56,9 +61,12 @@ func lintTo(args []string, stdout, realStdout, stderr io.Writer) int {
 		return fail("--called and --repo-facts need --workflow")
 	case len(wfPaths) > 0 && *factsPath == "":
 		return fail("--repo-facts is required with --workflow")
+	case *tags && len(wfPaths) == 0:
+		return fail("--session-tags needs --workflow")
 	}
 
 	var findings []lint.Finding
+	var polp *iam.Policy
 	if *policyPath != "" {
 		data, err := input.ReadFile(*policyPath)
 		if err != nil {
@@ -69,6 +77,7 @@ func lintTo(args []string, stdout, realStdout, stderr io.Writer) int {
 			return fail(fmt.Sprintf("--policy: %v", err))
 		}
 		findings = append(findings, lint.Policy(pol)...)
+		polp = &pol
 	}
 	if len(wfPaths) > 0 {
 		facts, err := input.LoadRepoFacts(*factsPath)
@@ -100,6 +109,9 @@ func lintTo(args []string, stdout, realStdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		findings = append(findings, lint.Contexts(ctxs)...)
+		if *tags {
+			findings = append(findings, lint.SessionTags(ctxs, polp)...)
+		}
 	}
 
 	for _, f := range findings {
@@ -111,7 +123,11 @@ func lintTo(args []string, stdout, realStdout, stderr io.Writer) int {
 	if len(findings) == 1 {
 		noun = "warning"
 	}
-	fmt.Fprintf(stdout, "summary: %d %s\n%s\n", len(findings), noun, lintScopeNote)
+	scope := lintScopeNote
+	if *tags {
+		scope = lintTagsScopeNote
+	}
+	fmt.Fprintf(stdout, "summary: %d %s\n%s\n", len(findings), noun, scope)
 	if len(findings) > 0 {
 		return exitFindings
 	}
