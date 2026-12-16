@@ -232,6 +232,8 @@ testdata/workflows/caller/.github/workflows/call-shared.yml  job deploy -> deplo
 | LINT-002 | A condition on `repo_property_*`, which GitHub emits for repository custom properties; AWS's list does not include them. |
 | LINT-003 | A condition on any other claim of the GitHub provider that AWS's list does not include (`event_name`, `repository_owner`, ...). |
 | LINT-004 | A job that runs on `pull_request_target` and has, or may have, `id-token: write`. From 2 December 2026, GitHub blocks `pull_request_target` by default in public repositories. oidcwhy does not know whether the repository is public, so it reports every such job. |
+| TAG-001 | With `--session-tags`: a `configure-aws-credentials` step that sends, or may send, session tags (role chaining, an access key, or `id-token: none`, without `role-skip-session-tagging: true`). It says the role assumption fails when the trust policy passed with `--policy` is that role's and no `Allow` covers `sts:TagSession`, and UNKNOWN when oidcwhy cannot check. On the GitHub OIDC path the action sends no session tags. |
+| TAG-002 | With `--session-tags`: literal `custom-tags`, `inline-session-policy` or `managed-session-policies` over a limit that can be counted offline (50 session tags, 128/256-character keys and values, 2,048 characters, 10 ARNs). `PackedPolicyTooLarge` can still happen below them, and oidcwhy cannot compute that size. |
 
 Real output (synthetic fixtures):
 
@@ -302,7 +304,7 @@ Pin the action to a full commit SHA. This repository is private: for now the act
   - anything that is not a JWT, such as a GitHub or AWS access key.
 - **Limits.** An input file over 1 MiB, a trust policy over 8,192 characters (whitespace not counted), a claims file over 64 KiB, and more than 10,000 job contexts are input errors (exit 2). A report over 64 MiB is not printed (exit 2): a run at the 10,000-context limit measured 9.7 MB as text and 28.6 MB as JSON. In text output each value is cut to 256 characters and each list to 8 values. A claim or policy value longer than 2,048 bytes is not compared (UNKNOWN), and glob matching stops after 100,000,000 steps per run (the comparisons left are UNKNOWN). `oidcwhy help` lists all of them; each is explained in EXP-003 in [docs/rules.md](docs/rules.md).
 - **GitHub Actions → AWS only.** IRSA/EKS, other CI providers, and other clouds are out of scope for the MVP.
-- **Not in the MVP:** CloudTrail events, session tags, and resource control policies. Pull requests from forks are modeled only as far as FORK-001 to FORK-003 go (`--pr-from-fork`); the GitHub Action has no input for it.
+- **Not in the MVP:** CloudTrail events and resource control policies. Session tags are checked only by `oidcwhy lint --session-tags` (TAG-001, TAG-002); `PackedPolicyTooLarge` itself is not predicted. Pull requests from forks are modeled only as far as FORK-001 to FORK-003 go (`--pr-from-fork`); the GitHub Action has no input for it.
 - **GitHub Enterprise Server:** immutable subjects and the `pull_request_target` default block do not apply to GHES, and oidcwhy does not model GHES.
 - oidcwhy does not copy or depend on code from AGPL-licensed [iam-simulate](https://github.com/act-security-labs/iam-simulate).
 
