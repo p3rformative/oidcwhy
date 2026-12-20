@@ -1,0 +1,27 @@
+# Synthetic reusable workflow in example-platform/shared-workflows whose
+# step chains a role, so it sends session tags (TAG-001) and is over the
+# TAG-002 limits. Not run by GitHub (outside the repo-root .github/).
+name: Shared chained deploy
+on:
+  workflow_call:
+jobs:
+  chained:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@0123456789abcdef0123456789abcdef01234567
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/example-chained
+          role-chaining: true
+          managed-session-policies: |
+            arn:aws:iam::123456789012:policy/p0
+            arn:aws:iam::123456789012:policy/p1
+            arn:aws:iam::123456789012:policy/p2
+            arn:aws:iam::123456789012:policy/p3
+            arn:aws:iam::123456789012:policy/p4
+            arn:aws:iam::123456789012:policy/p5
+            arn:aws:iam::123456789012:policy/p6
+            arn:aws:iam::123456789012:policy/p7
+            arn:aws:iam::123456789012:policy/p8
+            arn:aws:iam::123456789012:policy/p9
+            arn:aws:iam::123456789012:policy/p10
+          aws-region: us-east-1

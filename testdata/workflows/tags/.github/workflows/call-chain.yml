@@ -1,0 +1,13 @@
+# Synthetic caller for the session tag lint through a reusable workflow
+# (B10-4: a configure-aws-credentials step inside a workflow passed with
+# --called). Not run by GitHub (outside the repo-root .github/).
+name: Call chained deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    uses: example-platform/shared-workflows/.github/workflows/chain.yml@v3
+    permissions:
+      id-token: write
+      contents: read

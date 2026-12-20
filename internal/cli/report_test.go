@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"unicode"
 )
@@ -751,6 +753,224 @@ func TestTokenAfterEyEwIsRedacted(t *testing.T) {
 	if got := string(redactTokenLike([]byte(few))); got != strings.Repeat("eyJa/", maxHeaderCandidates-1)+RedactedToken {
 		t.Errorf("redact(%q) = %q", few, got)
 	}
+}
+
+// B6-2: the exact threshold of maxHeaderCandidates. "keyAlias" holds one
+// header start, "eyA" ('{' and a space), so each "keyAlias/" adds exactly one
+// place to try. The match begins at that "ey", so n prefixes give n places
+// plus the real header. At the limit (8 places, the header the last one
+// tried) the header is found and the text before it is kept; one place more
+// (9) is over the limit, and the whole match is redacted, because a match
+// with that many places cannot be told apart from a token with a long prefix.
+func TestHeaderCandidateThreshold(t *testing.T) {
+	const h = "eyJhbGciOiJ4In0" // {"alg":"x"}
+	if maxHeaderCandidates != 8 {
+		t.Fatalf("maxHeaderCandidates = %d; this test is written for 8", maxHeaderCandidates)
+	}
+	for _, c := range []struct {
+		n          int
+		wantPlaces int
+		wantFound  bool
+	}{
+		{maxHeaderCandidates - 1, maxHeaderCandidates, true},  // 7 prefixes, 8 places
+		{maxHeaderCandidates, maxHeaderCandidates + 1, false}, // 8 prefixes, 9 places
+	} {
+		prefix := strings.Repeat("keyAlias/", c.n)
+		in := prefix + h + ".YQ."
+		// The match starts at the "ey" of the first "keyAlias", so the first
+		// character of the input is not part of it.
+		m := in[1:]
+		if places := countHeaderPlaces(m); places != c.wantPlaces {
+			t.Fatalf("%d prefixes: %d places to try, want %d", c.n, places, c.wantPlaces)
+		}
+		start, tooMany := headerStart(m)
+		if c.wantFound {
+			if start < 0 || tooMany {
+				t.Errorf("%d prefixes: headerStart = (%d, %v), want a header", c.n, start, tooMany)
+			}
+			if got, want := string(redactTokenLike([]byte(in))), prefix+RedactedToken; got != want {
+				t.Errorf("redact(%q) = %q, want %q", in, got, want)
+			}
+			continue
+		}
+		if start >= 0 || !tooMany {
+			t.Errorf("%d prefixes: headerStart = (%d, %v), want (-1, true)", c.n, start, tooMany)
+		}
+		// The match begins at the "ey" of the first prefix, so the "k"
+		// before it is not part of the match and stays.
+		if got, want := string(redactTokenLike([]byte(in))), "k"+RedactedToken; got != want {
+			t.Errorf("redact(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// countHeaderPlaces counts the places of m that headerStart would try as the
+// start of a JOSE header, without the limit. It repeats the scan of
+// headerStart, so the test can state how many places an input has.
+func countHeaderPlaces(m string) int {
+	n := 0
+	for i := 0; i+3 <= len(m); i++ {
+		if m[i] != 'e' || !startsJSONObject(m[i:i+3]) {
+			continue
+		}
+		if strings.IndexByte(m[i:], '.') < 0 {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// O-1: three base64 characters leave two spare bits, so each second byte of
+// the header has four spellings. All of them must count as the start of a
+// JOSE header, "eyI", "eyK" and "eyL" among them, and nothing else may.
+func TestHeaderStartSpellings(t *testing.T) {
+	// Every spelling of '{' followed by '"', space, tab, LF or CR.
+	for _, second := range []byte{'"', ' ', '\t', '\n', '\r'} {
+		b := []byte{'{', second, 0}
+		for low := 0; low < 4; low++ {
+			b[2] = byte(low) << 6 // the two spare bits are the top of byte 3
+			p := base64.RawURLEncoding.EncodeToString(b)[:3]
+			if !startsJSONObject(p) {
+				t.Errorf("startsJSONObject(%q) = false, want true (for %q)", p, string(b[:2]))
+			}
+		}
+	}
+	for _, p := range []string{"eyM", "ey9", "ewA", "ewz", "abc", "eyyy"[:3], "ey", "e"} {
+		if len(p) == 3 && startsJSONObject(p) {
+			t.Errorf("startsJSONObject(%q) = true, want false", p)
+		}
+	}
+	// A real header for each spelling: the third byte of the header decides
+	// it, so the first member name of the JSON object does. Go's JSON
+	// decoder accepts a byte that is not valid UTF-8 in a name, so all four
+	// spellings have a header that decodes to an object with "alg". Each one
+	// must be redacted even when every piece of the match is short enough to
+	// look like a path.
+	for _, c := range []struct {
+		spelling string
+		raw      []byte
+	}{
+		{"eyI", []byte(`{"0":0,"alg":"x"}`)},                                           // name starts 0x30
+		{"eyJ", []byte(`{"alg":"x"}`)},                                                 // name starts 0x61
+		{"eyK", append(append([]byte(`{"`), 0x80), []byte(`":0,"alg":"x"}`)...)},       // 0x80
+		{"eyL", append(append([]byte(`{"`), 0xc3, 0xa9), []byte(`":0,"alg":"x"}`)...)}, // 0xc3 ("é")
+	} {
+		h := base64.RawURLEncoding.EncodeToString(c.raw)
+		if h[:3] != c.spelling {
+			t.Fatalf("%q encodes to %q, want it to start with %q", c.raw, h, c.spelling)
+		}
+		if !headerIsJOSE(h) {
+			t.Fatalf("headerIsJOSE(%q) = false, want true", h)
+		}
+		in := "key/" + h + ".YQ."
+		if got, want := string(redactTokenLike([]byte(in))), "key/"+RedactedToken; got != want {
+			t.Errorf("%s: redact(%q) = %q, want %q", c.spelling, in, got, want)
+		}
+	}
+}
+
+// B6-1: the text before a JOSE header is kept only when it is path-like. A
+// token whose own header has no "alg" is not a header start, so a second
+// token glued after it used to leave the first one's payload in the report.
+func TestPayloadBeforeHeaderIsRedacted(t *testing.T) {
+	const h = "eyJhbGciOiJ4In0" // {"alg":"x"}
+	// {"sub":"xxxxxxxxxxxx"}: a header-shaped segment without "alg".
+	noAlg := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"xxxxxxxxxxxx"}`))
+	if headerIsJOSE(noAlg) {
+		t.Fatalf("%q should not count as a JOSE header", noAlg)
+	}
+	for _, in := range []string{
+		noAlg + "." + h + ".YQ.",
+		noAlg + ".e30." + h + ".YQ.",
+	} {
+		if got := string(redactTokenLike([]byte(in))); got != RedactedToken {
+			t.Errorf("redact(%q) = %q, want %q", in, got, RedactedToken)
+		}
+	}
+	// Path-like text before the header is still kept, including the
+	// separator that joins it to the header.
+	for _, keep := range []string{"key/", "new-", "review_", "example-org/new-service/"} {
+		in := keep + h + ".YQ."
+		if got, want := string(redactTokenLike([]byte(in))), keep+RedactedToken; got != want {
+			t.Errorf("redact(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// B-5: the stderr writer bounds what it holds for one line and is safe to
+// use from more than one goroutine.
+func TestSanitizingWriterIsBoundedAndConcurrent(t *testing.T) {
+	var buf bytes.Buffer
+	w := &sanitizingWriter{w: &buf}
+	// One line longer than the bound: what is written is cut, the rest of
+	// that line is dropped, and the next line is written whole.
+	w.Write([]byte(strings.Repeat("a", maxStderrLine+4096)))
+	if buf.Len() == 0 {
+		t.Fatal("nothing written for a line over the bound")
+	}
+	if len(w.buf) != 0 {
+		t.Errorf("the writer holds %d bytes after the bound, want 0", len(w.buf))
+	}
+	w.Write([]byte("more of the same line\nnext line\n"))
+	w.flush()
+	got := buf.String()
+	if !strings.HasSuffix(got, "next line\n") {
+		t.Errorf("want the line after the cut to be written whole, got the tail %q", got[max(0, len(got)-40):])
+	}
+	if strings.Contains(got, "more of the same line") {
+		t.Error("the rest of the cut line should be dropped")
+	}
+	if !strings.Contains(got, strings.TrimSuffix(stderrLineCut, "\n")) {
+		t.Error("the cut is not marked")
+	}
+	if n := buf.Len(); n > maxStderrLine+len(stderrLineCut)+len("next line\n") {
+		t.Errorf("wrote %d bytes, more than the bound allows", n)
+	}
+
+	// Concurrent writers: no data race (go test -race) and every line is
+	// written whole and sanitized.
+	buf.Reset()
+	w = &sanitizingWriter{w: &lockedWriter{w: &buf}}
+	const goroutines, lines = 8, 50
+	var wg sync.WaitGroup
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < lines; i++ {
+				w.Write([]byte("::error:: eyJhbGciOiJ4In0.YQ. line\n"))
+			}
+		}()
+	}
+	wg.Wait()
+	w.flush()
+	out := buf.String()
+	if strings.Contains(out, "eyJhbGciOiJ4In0") {
+		t.Error("a token reached the output")
+	}
+	if n := strings.Count(out, RedactedToken); n != goroutines*lines {
+		t.Errorf("%d redacted lines, want %d", n, goroutines*lines)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if !strings.HasPrefix(line, `\::error::`) {
+			t.Errorf("line not neutralized whole: %q", line)
+			break
+		}
+	}
+}
+
+// lockedWriter serializes the writes of the test's underlying buffer, which
+// is not safe for concurrent use itself.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // M-1 end to end: explain (text, JSON and SARIF) and sub (stdout and stderr)

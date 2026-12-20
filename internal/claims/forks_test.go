@@ -58,13 +58,54 @@ func TestForkPullRequestIDToken(t *testing.T) {
 	}
 }
 
-// FORK-002 for pull_request_review: same result, and the note says the docs
-// do not list the event.
+// FORK-002 for the review events: same result as pull_request, and the note
+// says the permissions rule does not list the events it applies to while this
+// event's own section does say the GITHUB_TOKEN is read-only (B8-1, B8-3).
 func TestForkReviewEventIDToken(t *testing.T) {
-	c := find(t, forkContexts(t, true), "plan", "", "pull_request_review", "")
-	if !c.PRFromFork || c.IDToken != workflow.IDTokenUnknown || c.IDTokenRule != "FORK-002" ||
-		!hasNote(c, "do not list pull_request_review among the pull request events") {
-		t.Errorf("%v %s [%s] %q", c.PRFromFork, c.IDToken, c.IDTokenRule, c.Notes)
+	cs := forkContexts(t, true)
+	for _, event := range []string{"pull_request_review", "pull_request_review_comment"} {
+		c := find(t, cs, "plan", "", event, "")
+		if !c.PRFromFork || c.IDToken != workflow.IDTokenUnknown || c.IDTokenRule != "FORK-002" {
+			t.Errorf("%s: %v %s [%s]", event, c.PRFromFork, c.IDToken, c.IDTokenRule)
+		}
+		if !hasNote(c, "the permissions rule does not list the pull request events it applies to") ||
+			!hasNote(c, "the section of "+event+" says the GITHUB_TOKEN has read-only permissions in pull requests from forked repositories") {
+			t.Errorf("%s notes: %q", event, c.Notes)
+		}
+		// B8-2: the setting is named as a private-repository setting.
+		if !hasNote(c, `"Send write tokens to workflows from pull requests" (private repositories only)`) {
+			t.Errorf("%s: the setting is not named as private-only: %q", event, c.Notes)
+		}
+	}
+	// pull_request itself does not get the per-event clause: [SYNTAX] names
+	// that event.
+	if pr := find(t, cs, "plan", "", "pull_request", ""); hasNote(pr, "the permissions rule does not list") {
+		t.Errorf("pull_request notes: %q", pr.Notes)
+	}
+}
+
+// B8-3: FORK-002 also applies when the id-token was already UNKNOWN before
+// the fork rule (PERM-004, a calling job with no permissions key). The rule
+// becomes FORK-002 and the note keeps the value and rule the workflow gave.
+func TestForkIDTokenAlreadyUnknown(t *testing.T) {
+	for _, event := range []string{"pull_request", "pull_request_review", "pull_request_review_comment"} {
+		// Without the flag the grant is already unknown [PERM-004].
+		before := find(t, forkContexts(t, false), "shared-default", "deploy", event, "")
+		if before.IDToken != workflow.IDTokenUnknown || before.IDTokenRule != "PERM-004" {
+			t.Fatalf("%s before: %s [%s]", event, before.IDToken, before.IDTokenRule)
+		}
+		c := find(t, forkContexts(t, true), "shared-default", "deploy", event, "")
+		if !c.PRFromFork || c.IDToken != workflow.IDTokenUnknown || c.IDTokenRule != "FORK-002" {
+			t.Errorf("%s: %v %s [%s]", event, c.PRFromFork, c.IDToken, c.IDTokenRule)
+		}
+		if !hasNote(c, "the workflow gives id-token unknown [PERM-004]") {
+			t.Errorf("%s: the note does not keep the earlier value and rule: %q", event, c.Notes)
+		}
+	}
+	// pull_request_target keeps PERM-004 unknown: FORK-003, not FORK-002.
+	c := find(t, forkContexts(t, true), "shared-default", "deploy", "pull_request_target", "refs/heads/main")
+	if c.IDToken != workflow.IDTokenUnknown || c.IDTokenRule != "PERM-004" {
+		t.Errorf("pull_request_target: %s [%s]", c.IDToken, c.IDTokenRule)
 	}
 }
 
