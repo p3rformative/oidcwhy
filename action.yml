@@ -1,8 +1,9 @@
 name: oidcwhy
 description: >-
   Offline check of GitHub Actions OIDC claims against an AWS IAM trust policy:
-  which claim fails, and why. Builds oidcwhy from this action's source and runs
-  "oidcwhy explain". Needs no AWS or GitHub credentials and no extra permissions.
+  which claim fails, and why. Downloads the oidcwhy binary of a release, falls
+  back to building it from this action's source, and runs "oidcwhy explain".
+  Needs no AWS credentials and no extra permissions.
 author: p3rformative
 
 inputs:
@@ -60,10 +61,33 @@ inputs:
       An input error (exit 2) always fails the step.
     required: false
     default: "true"
-  go-version:
-    description: Go version used to build oidcwhy.
+  version:
+    description: >-
+      Release of oidcwhy whose binary to download, as vMAJOR.MINOR.PATCH.
+      The default is the release this copy of the action belongs to.
     required: false
-    default: "1.27.x"
+    default: "v0.1.0"
+  token:
+    description: >-
+      Token used to download the release asset. The default is the job's
+      GITHUB_TOKEN, which is enough while this repository is private. It is
+      used for nothing else.
+    required: false
+    default: ${{ github.token }}
+  build-from-source:
+    description: >-
+      "true" skips the download and always builds from source. With "false"
+      (the default) the action downloads the release binary and builds from
+      source only if the download does not produce a working binary.
+    required: false
+    default: "false"
+  go-version:
+    description: >-
+      Go version used when oidcwhy is built from source. Pinned to the
+      toolchain in go.mod, not to the "1.27.x" default, so a fallback build
+      uses the version CI tests.
+    required: false
+    default: "1.27.5"
 
 outputs:
   exit-code:
@@ -71,21 +95,126 @@ outputs:
       Exit code of oidcwhy explain: 0 all ALLOW, 1 any DENY or UNKNOWN, 2 input
       error (also for an invalid action input). Any other value means oidcwhy
       crashed, was killed, or could not start.
-    value: ${{ steps.run.outputs.exit-code }}
+    value: ${{ steps.run.outputs.exit-code || steps.bin.outputs.exit-code }}
   report:
     description: Path of the report file, when output is set and oidcwhy exits 0 or 1.
     value: ${{ steps.run.outputs.report }}
+  binary-source:
+    description: >-
+      Where the binary came from: "release" (downloaded from the release of
+      the version input) or "source" (built from this action's source).
+    value: ${{ steps.bin.outputs.source }}
 
 runs:
   using: composite
   steps:
+    # The release binary is static (CGO off), so nothing has to be installed
+    # for it. Go is set up only when this step does not produce a binary.
+    - name: Download the oidcwhy binary
+      id: bin
+      shell: bash
+      env:
+        OIDCWHY_VERSION: ${{ inputs.version }}
+        OIDCWHY_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        GH_TOKEN: ${{ inputs.token }}
+        # The repository to take the release from: the action's own when it
+        # is used as "owner/repo@ref", and the current one for "uses: ./".
+        OIDCWHY_REPO: ${{ github.action_repository || github.repository }}
+      run: |
+        # Inputs arrive as environment variables and are passed as separate
+        # arguments, never interpolated into this script. The runner starts
+        # bash with -e; it stays off so a failed download can be handled.
+        set +e -u -o pipefail
+        bindir="$RUNNER_TEMP/oidcwhy-bin"
+        dl="$RUNNER_TEMP/oidcwhy-download"
+        mkdir -p -- "$bindir"
+
+        # An invalid input is an input error, as for oidcwhy itself: the
+        # step fails with exit 2 and reports it as exit-code.
+        fail() {
+          echo "::error::oidcwhy action: $1"
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          rm -rf -- "$dl" 2>/dev/null
+          exit 2
+        }
+        # Anything else about the download is not an error: the action falls
+        # back to building oidcwhy from its own source.
+        build() {
+          echo "::notice::oidcwhy action: building from source ($1)"
+          echo "source=source" >> "$GITHUB_OUTPUT"
+          rm -rf -- "$dl" 2>/dev/null
+          exit 0
+        }
+
+        case "$OIDCWHY_BUILD_FROM_SOURCE" in
+          true) build "build-from-source is true" ;;
+          false) ;;
+          *) fail "build-from-source must be true or false" ;;
+        esac
+        case "$OIDCWHY_VERSION" in
+          v[0-9]*.[0-9]*.[0-9]*) ;;
+          *) fail "version must be vMAJOR.MINOR.PATCH, not \"$OIDCWHY_VERSION\"" ;;
+        esac
+        v="${OIDCWHY_VERSION#v}"
+
+        # A binary an earlier step of the same job already downloaded is
+        # reused: only a release binary reports a release version, because a
+        # build from source reports 0.0.0-dev.
+        if [ -x "$bindir/oidcwhy" ] && [ "$("$bindir/oidcwhy" version 2>/dev/null)" = "oidcwhy $v" ]; then
+          echo "oidcwhy action: reusing the $OIDCWHY_VERSION binary of an earlier step"
+          echo "source=release" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # The archive for this runner. Windows is not listed: the script of
+        # this action is written for a POSIX shell and only Linux and macOS
+        # runners are tested, so elsewhere the action builds from source.
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64) asset="oidcwhy-$v-linux-amd64.tar.gz" ;;
+          Linux/ARM64) asset="oidcwhy-$v-linux-arm64.tar.gz" ;;
+          macOS/X64) asset="oidcwhy-$v-darwin-amd64.tar.gz" ;;
+          macOS/ARM64) asset="oidcwhy-$v-darwin-arm64.tar.gz" ;;
+          *) build "no release archive for $RUNNER_OS/$RUNNER_ARCH" ;;
+        esac
+
+        # The archive is downloaded into a directory of its own, empty, and
+        # only the binary is taken out of it, by name.
+        rm -rf -- "$dl"
+        mkdir -p -- "$dl"
+        gh release download "$OIDCWHY_VERSION" --repo "$OIDCWHY_REPO" \
+          --pattern "$asset" --pattern checksums.txt --dir "$dl" ||
+          build "cannot download $asset of $OIDCWHY_VERSION from $OIDCWHY_REPO"
+        { [ -f "$dl/$asset" ] && [ -f "$dl/checksums.txt" ]; } ||
+          build "the release of $OIDCWHY_VERSION has no $asset or no checksums.txt"
+
+        # checksums.txt comes from the same release, so this says the
+        # download is intact, not where it came from.
+        sum="sha256sum"
+        command -v sha256sum >/dev/null 2>&1 || sum="shasum -a 256"
+        ( cd -- "$dl" && grep -F -- " $asset" checksums.txt | $sum -c - ) ||
+          build "the checksum of $asset does not match checksums.txt"
+
+        tar -xzf "$dl/$asset" -C "$dl" oidcwhy ||
+          build "$asset holds no oidcwhy binary"
+        chmod +x "$dl/oidcwhy" || build "cannot make the downloaded binary executable"
+        got="$("$dl/oidcwhy" version 2>&1)" || build "the downloaded binary does not run"
+        [ "$got" = "oidcwhy $v" ] ||
+          build "the downloaded binary reports \"$got\", not \"oidcwhy $v\""
+
+        mv -f -- "$dl/oidcwhy" "$bindir/oidcwhy" || build "cannot move the downloaded binary"
+        rm -rf -- "$dl"
+        echo "oidcwhy action: using the $OIDCWHY_VERSION release binary ($asset)"
+        echo "source=release" >> "$GITHUB_OUTPUT"
+
     - name: Set up Go
+      if: steps.bin.outputs.source == 'source'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ inputs.go-version }}
         cache: false
 
     - name: Build oidcwhy
+      if: steps.bin.outputs.source == 'source'
       shell: bash
       working-directory: ${{ github.action_path }}
       env:

@@ -280,6 +280,6 @@ Not checked, with or without `--session-tags`:
 - Other `custom-tags` checks the action makes (allowed characters, protected keys, value types), `transitive-tag-keys`, and an `aws-actions/configure-aws-credentials` call through a reusable workflow that is not provided. The combined 2,048-character plaintext limit of inline and managed session policies **is** checked now (it was not before): [STS-AR] and [IAM-QUOTAS] do define it, as quoted under TAG-002. What is still not checked is the packed size.
 - User reports ([configure-aws-credentials#419](https://github.com/aws-actions/configure-aws-credentials/issues/419), [#1803](https://github.com/aws-actions/configure-aws-credentials/issues/1803), [#1898](https://github.com/aws-actions/configure-aws-credentials/issues/1898)) are context only; no rule rests on them.
 
-## Release notes for later
+## Release notes
 
-- A binary release must ship the NOTICE file of `go.yaml.in/yaml/v4` (Apache-2.0, with MIT-licensed files ported from libyaml).
+- The binary release ships the NOTICE file of `go.yaml.in/yaml/v4` (Apache-2.0, with MIT-licensed files ported from libyaml), with that license, in `third_party/go.yaml.in-yaml-v4/` of every archive. The copies in the repository are under [`third_party/`](../third_party), and `.goreleaser.yaml` puts them in each archive. The binaries are built with `CGO_ENABLED=0`, so `go.yaml.in/yaml/v4` is the only dependency whose code they contain.

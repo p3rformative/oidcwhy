@@ -60,6 +60,96 @@ jobs:
           test "$REPORT" = deny.sarif
           diff -u testdata/golden/explain-readme-workflow.sarif deny.sarif
 
+      # The action downloads the release binary and falls back to building
+      # from source. Which one it used is checked against whether the release
+      # of the version the action defaults to exists, so this passes on a
+      # pull request opened before that release and requires the release
+      # binary once it is published.
+      - name: The binary came from the release when that release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ steps.deny.outputs.binary-source }}
+        run: |
+          version="$(grep -A3 '^  version:' action.yml | sed -n 's/^    default: "\(v[0-9][^"]*\)"/\1/p')"
+          test -n "$version"
+          echo "the action defaults to $version; the binary came from: $SOURCE"
+          if gh release view "$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [ "$SOURCE" != release ]; then
+              echo "::error::release $version exists but the action built from source"
+              exit 1
+            fi
+            # The release binary is static: it runs with no Go toolchain.
+            "$RUNNER_TEMP/oidcwhy-bin/oidcwhy" version
+          else
+            if [ "$SOURCE" != source ]; then
+              echo "::error::release $version does not exist, so the binary cannot come from it"
+              exit 1
+            fi
+            echo "::notice::release $version is not published yet; the fallback build was used"
+          fi
+
+      - name: build-from-source always builds, whatever release exists
+        id: forcebuild
+        uses: ./
+        with:
+          policy: testdata/policies/immutable-any-ref.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          claims: testdata/claims/decoded.json
+          format: text
+          output: ""
+          build-from-source: "true"
+
+      - name: An invalid build-from-source is an input error
+        id: badbuildflag
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/immutable-any-ref.json
+          claims: testdata/claims/decoded.json
+          build-from-source: "yes"
+
+      - name: An invalid version is an input error
+        id: badversion
+        continue-on-error: true
+        uses: ./
+        with:
+          policy: testdata/policies/immutable-any-ref.json
+          claims: testdata/claims/decoded.json
+          version: latest
+
+      - name: A version with no release falls back to building from source
+        id: noversion
+        uses: ./
+        with:
+          policy: testdata/policies/immutable-any-ref.json
+          role-arn: arn:aws:iam::123456789012:role/example-deploy
+          claims: testdata/claims/decoded.json
+          format: text
+          output: ""
+          version: v0.0.1
+
+      - name: Check how each step got its binary
+        env:
+          FORCEBUILD_SOURCE: ${{ steps.forcebuild.outputs.binary-source }}
+          FORCEBUILD_CODE: ${{ steps.forcebuild.outputs.exit-code }}
+          BADBUILDFLAG_CODE: ${{ steps.badbuildflag.outputs.exit-code }}
+          BADBUILDFLAG_OUTCOME: ${{ steps.badbuildflag.outcome }}
+          BADVERSION_CODE: ${{ steps.badversion.outputs.exit-code }}
+          BADVERSION_OUTCOME: ${{ steps.badversion.outcome }}
+          NOVERSION_SOURCE: ${{ steps.noversion.outputs.binary-source }}
+          NOVERSION_CODE: ${{ steps.noversion.outputs.exit-code }}
+        run: |
+          test "$FORCEBUILD_SOURCE" = source
+          test "$FORCEBUILD_CODE" = 0
+          test "$BADBUILDFLAG_CODE" = 2
+          test "$BADBUILDFLAG_OUTCOME" = failure
+          test "$BADVERSION_CODE" = 2
+          test "$BADVERSION_OUTCOME" = failure
+          test "$NOVERSION_SOURCE" = source
+          test "$NOVERSION_CODE" = 0
+          # No download directory is left behind.
+          test ! -e "$RUNNER_TEMP/oidcwhy-download"
+
       - name: ALLOW from decoded claims, text to the log
         id: allow
         uses: ./
