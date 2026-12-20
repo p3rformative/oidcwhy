@@ -1,0 +1,74 @@
+# GoReleaser configuration for the oidcwhy binary release.
+#
+# Run it from .github/workflows/release.yml on a v* tag. To check the
+# configuration without publishing anything:
+#
+#   go run github.com/goreleaser/goreleaser/v2@v2.20.6 check
+#   go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --snapshot --clean
+#
+# oidcwhy makes no network calls and reads only local files, so the binaries
+# are static: CGO is off and no C library is linked. The archives ship the
+# license of oidcwhy (MIT) and the license and NOTICE of the one dependency
+# whose code they contain, go.yaml.in/yaml/v4 (Apache-2.0, with files ported
+# from libyaml under their original MIT license), as that license requires.
+version: 2
+
+project_name: oidcwhy
+
+before:
+  hooks:
+    - go mod verify
+    - go test ./...
+
+builds:
+  - id: oidcwhy
+    main: ./cmd/oidcwhy
+    binary: oidcwhy
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    # Version is the string "oidcwhy version" prints. The build is
+    # reproducible: no build time and no commit go into the binary.
+    ldflags:
+      - -s -w -X github.com/p3rformative/oidcwhy/internal/cli.Version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      # GitHub publishes no Windows arm64 runner for oidcwhy to be tested on.
+      - goos: windows
+        goarch: arm64
+
+archives:
+  - id: oidcwhy
+    ids: [oidcwhy]
+    # oidcwhy-0.1.0-linux-amd64.tar.gz, and .zip on Windows.
+    name_template: "{{ .ProjectName }}-{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - src: third_party/README.md
+        dst: third_party/README.md
+      - src: third_party/go.yaml.in-yaml-v4/*
+        dst: third_party/go.yaml.in-yaml-v4
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"
+
+changelog:
+  # The release notes are written by hand in the workflow, not generated.
+  disable: true
+
+release:
+  draft: false
+  prerelease: auto
+  mode: keep-existing

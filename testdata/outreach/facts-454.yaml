@@ -1,0 +1,9 @@
+# Synthetic: the repository of configure-aws-credentials#454, a repository
+# from 2022 that keeps the legacy sub format and uses an environment.
+owner: octo-org
+repo: octo-repo
+owner_id: 9001
+repo_id: 9002
+default_branch: main
+created_at: "2022-01-10T09:00:00Z"
+use_immutable_subject: false
