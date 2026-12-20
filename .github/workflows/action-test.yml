@@ -70,8 +70,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ steps.deny.outputs.binary-source }}
         run: |
-          version="$(grep -A3 '^  version:' action.yml | sed -n 's/^    default: "\(v[0-9][^"]*\)"/\1/p')"
-          test -n "$version"
+          # The default of the action's own "version" input, whatever the
+          # length of its description.
+          version="$(awk '/^  version:/{f=1} f && /^    default:/{gsub(/[" ]/, "", $2); print $2; exit}' action.yml)"
+          case "$version" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::cannot read the version default of action.yml, got '$version'"; exit 1 ;;
+          esac
           echo "the action defaults to $version; the binary came from: $SOURCE"
           if gh release view "$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             if [ "$SOURCE" != release ]; then
