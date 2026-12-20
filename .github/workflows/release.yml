@@ -45,12 +45,26 @@ jobs:
       - name: goreleaser check
         run: go run github.com/goreleaser/goreleaser/v2@v2.20.6 check
 
+      # The release notes are written by hand and committed, so the release
+      # body is reviewed like the rest of the tag. Without a file for this
+      # tag the release gets no body, which is a mistake worth failing on.
+      - name: The release notes for this tag exist
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          notes=".github/release-notes/${REF_NAME}.md"
+          if [ ! -s "$notes" ]; then
+            echo "::error::$notes is missing or empty; write the release notes and tag again"
+            exit 1
+          fi
+          echo "NOTES=$notes" >> "$GITHUB_ENV"
+
       - name: goreleaser release
         env:
           # The token GoReleaser uses to create the release and upload the
           # archives. Nothing else in this job needs credentials.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --clean
+        run: go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --clean --release-notes "$NOTES"
 
       # The release is only usable if the archives are there with their
       # checksums, so the job fails when one is missing.
