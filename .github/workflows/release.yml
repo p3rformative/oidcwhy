@@ -91,9 +91,14 @@ jobs:
             fi
           done
           # The published binary runs and reports the version of the tag.
-          tar -xzf "oidcwhy-${version}-linux-amd64.tar.gz" oidcwhy
-          got="$(./oidcwhy version)"
+          # It is extracted into a directory of its own, empty, so nothing
+          # else goreleaser left in dist is in the way.
+          check="$RUNNER_TEMP/release-check"
+          rm -rf -- "$check" && mkdir -p -- "$check"
+          tar -xzf "oidcwhy-${version}-linux-amd64.tar.gz" -C "$check" oidcwhy
+          got="$("$check/oidcwhy" version)"
           test "$got" = "oidcwhy $version" || {
             echo "::error::the binary reports '$got', not 'oidcwhy $version'"
             exit 1
           }
+          echo "$got, from $(ls -l "$check/oidcwhy" | awk '{print $5}') bytes"
