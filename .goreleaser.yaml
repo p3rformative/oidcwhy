@@ -43,7 +43,7 @@ builds:
 archives:
   - id: oidcwhy
     ids: [oidcwhy]
-    # oidcwhy-0.1.0-linux-amd64.tar.gz, and .zip on Windows.
+    # oidcwhy-<version>-linux-amd64.tar.gz, and .zip on Windows.
     name_template: "{{ .ProjectName }}-{{ .Version }}-{{ .Os }}-{{ .Arch }}"
     formats: [tar.gz]
     format_overrides:
