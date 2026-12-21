@@ -1,0 +1,10 @@
+# Go sources are LF by convention and gofmt writes LF, so a CRLF working
+# tree makes "gofmt -l ." report every file in the repository. The golden
+# files under testdata/golden and the output blocks in README.md and
+# docs/output.md are compared with the bytes oidcwhy prints, which use LF,
+# so a CRLF checkout fails those tests too. Keep the working tree LF
+# everywhere, on Windows included.
+* text=auto eol=lf
+
+# Not text: never touch these bytes.
+*.gif binary
