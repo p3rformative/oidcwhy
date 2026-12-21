@@ -58,7 +58,15 @@ jobs:
         run: |
           test "$EXIT_CODE" = 1
           test "$REPORT" = deny.sarif
-          diff -u testdata/golden/explain-readme-workflow.sarif deny.sarif
+          # The action runs the release binary where that release exists and
+          # a build from source otherwise, and the two report different
+          # versions, so the driver version is left out of this comparison.
+          # Which binary ran, and what version it reports, is checked in "The
+          # binary came from the release when that release exists".
+          blank='.runs[0].tool.driver.version = "(checked in another step)"'
+          jq "$blank" testdata/golden/explain-readme-workflow.sarif > "$RUNNER_TEMP/want.sarif"
+          jq "$blank" "$REPORT" > "$RUNNER_TEMP/got.sarif"
+          diff -u "$RUNNER_TEMP/want.sarif" "$RUNNER_TEMP/got.sarif"
 
       # The action downloads the release binary and falls back to building
       # from source. Which one it used is checked against whether the release
@@ -84,7 +92,14 @@ jobs:
               exit 1
             fi
             # The release binary is static: it runs with no Go toolchain.
-            "$RUNNER_TEMP/oidcwhy-bin/oidcwhy" version
+            # It must report the version of the release it came from, which
+            # is what the golden checks leave out of their comparison.
+            got="$("$RUNNER_TEMP/oidcwhy-bin/oidcwhy" version)"
+            if [ "$got" != "oidcwhy ${version#v}" ]; then
+              echo "::error::the binary reports '$got', not 'oidcwhy ${version#v}'"
+              exit 1
+            fi
+            echo "::notice::the $version release binary was used, and reports $got"
           else
             if [ "$SOURCE" != source ]; then
               echo "::error::release $version does not exist, so the binary cannot come from it"
@@ -467,7 +482,11 @@ jobs:
           test "$DENYFAILS_OUTCOME" = failure
           test "$DENYFAILS_CODE" = 1
           test "$DENYFAILS_REPORT" = deny-fails.sarif
-          diff -u testdata/golden/explain-readme-workflow.sarif deny-fails.sarif
+          # The driver version is left out, as in the first golden check.
+          blank='.runs[0].tool.driver.version = "(checked in another step)"'
+          jq "$blank" testdata/golden/explain-readme-workflow.sarif > "$RUNNER_TEMP/want.sarif"
+          jq "$blank" "$DENYFAILS_REPORT" > "$RUNNER_TEMP/got.sarif"
+          diff -u "$RUNNER_TEMP/want.sarif" "$RUNNER_TEMP/got.sarif"
 
       - name: Output is a symbolic link (final path component)
         id: finallink
