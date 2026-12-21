@@ -22,11 +22,11 @@ func TestOutreachDraftsMatchRealOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The blocks sit inside blockquotes; compare them without the quote.
-	unquoted := blockquote.ReplaceAllString(strings.ReplaceAll(string(doc), "\r\n", "\n"), "")
+	unquoted := blockquote.ReplaceAllString(string(doc), "")
 
-	root := filepath.Join("..", "..")
+	root := fixturePath("..", "..")
 	out := func(parts ...string) string {
-		return filepath.Join(append([]string{root, "testdata", "outreach"}, parts...)...)
+		return fixturePath(append([]string{root, "testdata", "outreach"}, parts...)...)
 	}
 	const role = "arn:aws:iam::123456789012:role/octo-deploy"
 	envWF := out("workflows", ".github", "workflows", "environment-deploy.yml")
@@ -78,8 +78,7 @@ func TestOutreachDraftsMatchRealOutput(t *testing.T) {
 		// The paths in the output are the ones the test passed in, with the
 		// separator of this machine; the drafts show them as they would be
 		// typed at the root of the repository.
-		got = strings.ReplaceAll(got, `\`, "/")
-		got = strings.ReplaceAll(got, filepath.ToSlash(root)+"/", "")
+		got = strings.ReplaceAll(got, root+"/", "")
 		block := "```text\n" + r.shown + "\n\n" + got + "```\n"
 		if !strings.Contains(unquoted, block) {
 			t.Errorf("%s: docs/outreach.md does not hold the real output block:\n%s", r.name, block)

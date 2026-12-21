@@ -1,13 +1,12 @@
 package cli
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestLintSessionTags(t *testing.T) {
-	wf := filepath.Join("..", "..", "testdata", "workflows", "tags", ".github", "workflows", "chain.yml")
+	wf := fixturePath("..", "..", "testdata", "workflows", "tags", ".github", "workflows", "chain.yml")
 	facts := fixture("new-service-full.yaml")
 	base := []string{"lint", "--workflow", wf, "--repo-facts", facts}
 	with := func(extra ...string) []string { return append(append([]string{}, base...), extra...) }
@@ -44,9 +43,9 @@ func TestLintSessionTags(t *testing.T) {
 // B10-4: a configure-aws-credentials step inside a reusable workflow passed
 // with --called is linted too, and the finding names the called job.
 func TestLintSessionTagsCalledWorkflow(t *testing.T) {
-	dir := filepath.Join("..", "..", "testdata", "workflows", "tags", ".github", "workflows")
-	caller := filepath.Join(dir, "call-chain.yml")
-	called := "example-platform/shared-workflows/.github/workflows/chain.yml@v3=" + filepath.Join(dir, "reusable-chain.yml")
+	dir := fixturePath("..", "..", "testdata", "workflows", "tags", ".github", "workflows")
+	caller := fixturePath(dir, "call-chain.yml")
+	called := "example-platform/shared-workflows/.github/workflows/chain.yml@v3=" + fixturePath(dir, "reusable-chain.yml")
 	code, out, errs := run("lint", "--workflow", caller, "--called", called,
 		"--repo-facts", fixture("new-service-full.yaml"), "--session-tags",
 		"--policy", policyFixture("chained-role-no-tagsession.json"))
