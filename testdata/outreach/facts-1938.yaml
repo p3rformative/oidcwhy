@@ -1,0 +1,10 @@
+# Synthetic: the repository of configure-aws-credentials#1938, created long
+# before the cutoff and renamed after it, which moves it to the immutable
+# sub format. The GitHub API has no rename date, so it is given here.
+owner: octo-org
+repo: repo-name
+owner_id: 123456
+repo_id: 67890
+default_branch: main
+created_at: "2021-03-02T08:15:00Z"
+renamed_at: "2026-08-20T16:00:00Z"

@@ -4,11 +4,17 @@
 
 Your GitHub Actions job stops with `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, and nothing says which claim the AWS trust policy rejected. Today oidcwhy reads workflows, predicts a documented subset of each job's OIDC claims, and checks them against the trust policy with a documented subset of IAM.
 
-![status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange) ![license: MIT](https://img.shields.io/badge/license-MIT-blue)
+![status: alpha](https://img.shields.io/badge/status-alpha-yellow) ![license: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+![oidcwhy explain naming the claim that fails: the policy uses the legacy sub format and the claim uses the immutable one](docs/demo/demo.gif)
+
+That run is the one under [Example output](#example-output): a repository created on 2026-08-03, so GitHub sends the immutable `sub`, against a trust policy written in the legacy format. The same recording is in [docs/demo/demo.cast](docs/demo/demo.cast) for `asciinema play`, and [docs/demo/make_demo.py](docs/demo/make_demo.py) rebuilds both from the real output of the current build.
 
 ## Status
 
-**Pre-alpha. Not usable yet.** There is no release and no installer.
+**v0.1.0, the first usable release.** Static binaries for Linux, macOS and Windows, with checksums: see [Installation](#installation). There is no package manager, no Homebrew tap and no container image yet.
+
+Alpha means the rules and the output are still moving: the rule IDs in the output, the JSON and SARIF shapes, and the flags can change in a later 0.x release. What will not change is the rule that nothing the documentation does not back is reported as ALLOW.
 
 What exists today:
 
@@ -17,12 +23,12 @@ What exists today:
 - `oidcwhy explain` checks those claims, or decoded claims you pass with `--claims`, against an IAM trust policy. For each job context it prints ALLOW, DENY, or UNKNOWN, and which condition does not match and why, as text, JSON or SARIF 2.1.0. It evaluates a documented subset of IAM; anything outside it is `UNKNOWN`, never ALLOW.
 - `oidcwhy lint` warns about trust-policy conditions on claims AWS does not list for GitHub (`workflow_ref`, `repo_property_*`, others) and about jobs that run on `pull_request_target` and have, or may have, `id-token: write`. According to GitHub's changelog of 2 November 2026, GitHub blocks that event by default in public repositories from 2 December 2026.
 - Offline loaders for repo facts, decoded claims (JSON or YAML), and trust policies (a policy document, `aws iam get-role` output, or `terraform show -json` output) that reject compact JWTs (see [limits](#limits-and-non-goals) for the forms they do not detect).
-- A composite GitHub Action (`action.yml`) that builds oidcwhy from source and runs `oidcwhy explain` (see [GitHub Action](#github-action)).
+- A composite GitHub Action (`action.yml`) that downloads the release binary, falls back to building from source, and runs `oidcwhy explain` (see [GitHub Action](#github-action)).
 - Tests built on synthetic fixtures and on the examples in GitHub's documentation.
 
 Attribution for quoted GitHub Docs and AWS documentation wording: see [docs/rules.md](docs/rules.md#attribution).
 
-A static binary release is planned. Everything below labeled *planned* does not run yet.
+Still *planned*, and not working yet: Azure (that is a separate project), other CI providers, CloudTrail events, resource control policies, and predicting `PackedPolicyTooLarge`. The full list is under [Limits and non-goals](#limits-and-non-goals). Everything below labeled *planned* does not run yet.
 
 ## The problem
 
@@ -83,9 +89,46 @@ All three stages exist today. `explain` prints text, JSON (`--format json`) or S
 
 ## Installation
 
-No binary release yet; a static binary is planned for v0.1. The [GitHub Action](#github-action) builds from source.
+Download the archive for your machine from the [v0.1.0 release](https://github.com/p3rformative/oidcwhy/releases/tag/v0.1.0), check it against `checksums.txt`, and put `oidcwhy` on your `PATH`. The binaries are static: there is nothing to install next to them, no Go toolchain and no shared library. oidcwhy makes no network calls and needs no AWS or GitHub credentials.
 
-Contributors can build from source with Go 1.25 or newer:
+| Archive | For |
+|---|---|
+| `oidcwhy-0.1.0-linux-amd64.tar.gz` | Linux, x86-64 |
+| `oidcwhy-0.1.0-linux-arm64.tar.gz` | Linux, ARM64 |
+| `oidcwhy-0.1.0-darwin-arm64.tar.gz` | macOS, Apple silicon |
+| `oidcwhy-0.1.0-darwin-amd64.tar.gz` | macOS, Intel |
+| `oidcwhy-0.1.0-windows-amd64.zip` | Windows, x86-64 |
+
+**Windows (PowerShell).**
+
+```powershell
+$v = "0.1.0"
+$a = "oidcwhy-$v-windows-amd64.zip"
+$base = "https://github.com/p3rformative/oidcwhy/releases/download/v$v"
+Invoke-WebRequest "$base/$a" -OutFile $a
+Invoke-WebRequest "$base/checksums.txt" -OutFile checksums.txt
+$want = (Select-String -Path checksums.txt -Pattern ([regex]::Escape($a))).Line.Split()[0]
+if ((Get-FileHash $a -Algorithm SHA256).Hash -ine $want) { throw "checksum mismatch" }
+Expand-Archive $a -DestinationPath oidcwhy-$v
+.\oidcwhy-$v\oidcwhy.exe version
+```
+
+**Linux and macOS.**
+
+```bash
+v=0.1.0
+a="oidcwhy-$v-linux-amd64.tar.gz"   # or darwin-arm64, darwin-amd64, linux-arm64
+base="https://github.com/p3rformative/oidcwhy/releases/download/v$v"
+curl -fsSLO "$base/$a" && curl -fsSLO "$base/checksums.txt"
+grep -F -- " $a" checksums.txt | sha256sum -c -   # shasum -a 256 -c - on macOS
+tar -xzf "$a" oidcwhy && ./oidcwhy version
+```
+
+macOS does not notarize these binaries, so Gatekeeper quarantines a downloaded archive: `xattr -d com.apple.quarantine ./oidcwhy` after extracting it, or build from source.
+
+Each archive also holds `LICENSE`, `README.md` and `third_party/`, which carries the license and NOTICE of `go.yaml.in/yaml/v4`, the one dependency whose code the binary contains.
+
+**From source**, with Go 1.25 or newer:
 
 ```powershell
 git clone https://github.com/p3rformative/oidcwhy.git
@@ -93,6 +136,10 @@ cd oidcwhy
 go test ./...
 go build -o oidcwhy.exe ./cmd/oidcwhy
 ```
+
+A build from source reports `0.0.0-dev` as its version unless you pass `-ldflags "-X github.com/p3rformative/oidcwhy/internal/cli.Version=0.1.0"`.
+
+**Not available yet** (*planned*): Homebrew, Scoop, winget, `go install` from a public module path, a container image, and signed or notarized binaries.
 
 ## Usage
 
@@ -193,7 +240,7 @@ The API has no rename or transfer date. If the repository was renamed or transfe
 
 ### Works today: `oidcwhy claims`
 
-`oidcwhy claims` reads one or more workflow files and prints the predicted claims for every job × trigger × environment × ref. Pass a reusable workflow from another repository with `--called USES=FILE`, where USES is the exact `uses:` string. A local reusable workflow is matched automatically when it is among the `--workflow` files. `--ref` fills in the ref wherever the workflow alone cannot decide it, for example for `workflow_dispatch`. Add `default_branch` to the repo facts for `schedule`. By default a `pull_request` context describes a pull request from a branch of the same repository. `--pr-from-fork` describes `pull_request`, `pull_request_review`, `pull_request_review_comment` and `pull_request_target` as pull requests from a fork: the predicted claims stay the same, and `id-token` becomes UNKNOWN on the first three unless it is `none`, because GitHub changes write permissions to read only for them unless the repository setting "Send write tokens to workflows from pull requests" is selected, and oidcwhy cannot see that setting. `pull_request_target` keeps its `id-token`. The rules and their sources are FORK-001 to FORK-003 in [docs/rules.md](docs/rules.md).
+`oidcwhy claims` reads one or more workflow files and prints the predicted claims for every job × trigger × environment × ref. Pass a reusable workflow from another repository with `--called USES=FILE`, where USES is the exact `uses:` string. A local reusable workflow is matched automatically when it is among the `--workflow` files. `--ref` fills in the ref wherever the workflow alone cannot decide it, for example for `workflow_dispatch`. Add `default_branch` to the repo facts for `schedule`. By default a `pull_request` context describes a pull request from a branch of the same repository. `--pr-from-fork` describes `pull_request`, `pull_request_review`, `pull_request_review_comment` and `pull_request_target` as pull requests from a fork: the predicted claims stay the same, and `id-token` becomes UNKNOWN on the first three unless it is `none`, because GitHub changes write permissions to read only for them unless the repository setting "Send write tokens to workflows from pull requests" (available to private repositories only) is selected, and oidcwhy cannot see that setting. `pull_request_target` keeps its `id-token`. The rules and their sources are FORK-001 to FORK-003 in [docs/rules.md](docs/rules.md).
 
 ```powershell
 .\oidcwhy.exe claims `
@@ -265,7 +312,9 @@ Every rule ID is explained, with its source, in [docs/rules.md](docs/rules.md).
 
 ### GitHub Action
 
-`action.yml` is a composite action. It sets up Go with `actions/setup-go` (pinned to a commit SHA), builds oidcwhy from the action's own source, and runs `oidcwhy explain` with the inputs below. It needs no AWS or GitHub credentials and asks for no permissions; the job only needs `contents: read` to check out the files it reads. Building downloads the Go module dependency (`go.yaml.in/yaml/v4`) from the Go module proxy, checked against `go.sum`; oidcwhy itself makes no network calls.
+`action.yml` is a composite action. It downloads the oidcwhy binary of the release named by its `version` input (default `v0.1.0`), checks the archive against the release's `checksums.txt`, extracts the binary, and runs `oidcwhy explain` with the inputs below. It needs no AWS credentials; the job only needs `contents: read`, which is also what reading the release asset of this private repository takes. oidcwhy itself makes no network calls.
+
+**Fallback to building from source.** When the download does not produce a working binary, the action sets up Go with `actions/setup-go` (pinned to a commit SHA) and builds oidcwhy from its own source, as it always did. That happens when the release does not exist or cannot be read, when the archive or its checksum does not match, when the binary does not run or reports another version, and on any runner that is not Linux or macOS on x86-64 or ARM64 (Windows runners included, because the action's script is written for a POSIX shell). It also happens on request, with `build-from-source: true`. Each fallback prints a `::notice::` saying why, and the `binary-source` output says which path was taken, `release` or `source`. Building downloads the Go module dependency (`go.yaml.in/yaml/v4`) from the Go module proxy, checked against `go.sum`. An invalid `version` or `build-from-source` is an input error (exit 2), not a fallback. `checksums.txt` comes from the same release as the archive, so the check says the download is intact, not where it came from.
 
 ```yaml
 permissions:
@@ -289,9 +338,9 @@ jobs:
           output: oidcwhy.sarif                 # empty prints the report to the log
 ```
 
-Inputs: `policy` (required), `workflows` (one path per line) with `repo-facts`, or `claims`; `called` (one `USES=FILE` per line), `ref`, `role-arn`, `tf-address`, `format` (default `sarif`), `output` (default `oidcwhy.sarif`), `fail-on-findings` (default `true`: fail the step when any context is DENY or UNKNOWN; an input error always fails it) and `go-version` (default `1.27.x`). Outputs: `exit-code` (0, 1 or 2, as for the command, or an unexpected exit code if oidcwhy crashed, was killed or could not start) and `report` (the report path, when `output` is set and oidcwhy exits 0 or 1). `output` must be a path relative to the workspace, on one line and without `..` components. The file itself must not be a symbolic link, even one that points inside the workspace, and no directory in its path may be a symbolic link that leads out of the workspace (a directory symlink that stays inside is accepted); the action checks it, and that it can create a file in its directory, before oidcwhy runs, and an invalid `output` is an input error (exit 2). The report is written to a temporary file in the same directory and replaces `output` only when oidcwhy exits 0 or 1, so an input error leaves an existing file unchanged. If `output` already exists, the new report keeps its permission mode; a new report is readable by everyone. The temporary file is removed when the step ends. On Linux, the action reaches the directory through a file descriptor (fixed number 9) opened before oidcwhy runs, so the temporary file is removed even if that directory was renamed or replaced by a symbolic link during the run. The descriptor is closed for the oidcwhy binary (`9<&-` on both invocations): the binary does not inherit it, and it stays open in the script of the action until the cleanup. macOS has no `/proc`, so on macOS the temporary file is removed by its path only, and the same happens if opening the descriptor fails: if the directory is renamed during the run, the temporary file can be left behind there (the step still ends with the exit code of oidcwhy). The permission mode of an existing report is read from the permission string of `ls -ld`, which is the same on Linux and macOS; if it cannot be read, the new report is readable by everyone. The script of the action is written for bash 3.2, the bash of the macOS runners: it does not use `{var}` redirections or other bash 4 features. If the script stops before reaching its end because of a shell error, the step fails with exit 2 instead of passing. With `output` empty, the report goes to the log; oidcwhy writes no line there that the runner takes as a workflow command (OUT-004 in [docs/rules.md](docs/rules.md)). Any exit code other than 0, 1 or 2 (for example 126 or 127 if the binary cannot run, or 137 or 143 if it is killed) is reported as an unexpected exit code, not as an input error; the step fails with that code, `exit-code` holds it, and `report` is not set. Inputs reach the script as environment variables and are passed as separate arguments, never interpolated into the script.
+Inputs: `policy` (required), `workflows` (one path per line) with `repo-facts`, or `claims`; `called` (one `USES=FILE` per line), `ref`, `role-arn`, `tf-address`, `format` (default `sarif`), `output` (default `oidcwhy.sarif`), `fail-on-findings` (default `true`: fail the step when any context is DENY or UNKNOWN; an input error always fails it), `version` (default `v0.1.0`, the release to download), `token` (default `${{ github.token }}`, used only to download that release asset), `build-from-source` (default `false`) and `go-version` (default `1.27.5`, the toolchain in `go.mod`, used only for a fallback build). Outputs: `exit-code` (0, 1 or 2, as for the command, or an unexpected exit code if oidcwhy crashed, was killed or could not start), `report` (the report path, when `output` is set and oidcwhy exits 0 or 1) and `binary-source` (`release` or `source`). `output` must be a path relative to the workspace, on one line and without `..` components. The file itself must not be a symbolic link, even one that points inside the workspace, and no directory in its path may be a symbolic link that leads out of the workspace (a directory symlink that stays inside is accepted); the action checks it, and that it can create a file in its directory, before oidcwhy runs, and an invalid `output` is an input error (exit 2). The report is written to a temporary file in the same directory and replaces `output` only when oidcwhy exits 0 or 1, so an input error leaves an existing file unchanged. If `output` already exists, the new report keeps its permission mode; a new report is readable by everyone. The temporary file is removed when the step ends. On Linux, the action reaches the directory through a file descriptor (fixed number 9) opened before oidcwhy runs, so the temporary file is removed even if that directory was renamed or replaced by a symbolic link during the run. The descriptor is closed for the oidcwhy binary (`9<&-` on both invocations): the binary does not inherit it, and it stays open in the script of the action until the cleanup. macOS has no `/proc`, so on macOS the temporary file is removed by its path only, and the same happens if opening the descriptor fails: if the directory is renamed during the run, the temporary file can be left behind there (the step still ends with the exit code of oidcwhy). The permission mode of an existing report is read from the permission string of `ls -ld`, which is the same on Linux and macOS; if it cannot be read, the new report is readable by everyone. The script of the action is written for bash 3.2, the bash of the macOS runners: it does not use `{var}` redirections or other bash 4 features. If the script stops before reaching its end because of a shell error, the step fails with exit 2 instead of passing. With `output` empty, the report goes to the log; oidcwhy writes no line there that the runner takes as a workflow command (OUT-004 in [docs/rules.md](docs/rules.md)). Any exit code other than 0, 1 or 2 (for example 126 or 127 if the binary cannot run, or 137 or 143 if it is killed) is reported as an unexpected exit code, not as an input error; the step fails with that code, `exit-code` holds it, and `report` is not set. Inputs reach the script as environment variables and are passed as separate arguments, never interpolated into the script.
 
-Pin the action to a full commit SHA. This repository is private: for now the action works only inside this repository, with `uses: ./` (as in `.github/workflows/action-test.yml`). Other repositories cannot use `uses: p3rformative/oidcwhy@<commit SHA>` unless the repository's Actions access settings are changed to share it with them ([GitHub Docs: sharing actions from a private repository](https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories)). The workflow `.github/workflows/action-test.yml` runs the action on the synthetic fixtures in CI. Uploading the SARIF file to GitHub code scanning (which needs `security-events: write` and `github/codeql-action/upload-sarif`) has not been tested with oidcwhy. In SARIF, `SRCROOT` is the working directory of the step, not the root of the repository, so run the action from the root of the repository (the default) to keep locations and fingerprints stable ([docs/output.md](docs/output.md)).
+Pin the action to a full commit SHA. This repository is private: for now the action works only inside this repository, with `uses: ./` (as in `.github/workflows/action-test.yml`), and the release assets it downloads can only be read with a token for this repository. Other repositories cannot use `uses: p3rformative/oidcwhy@<commit SHA>` unless the repository's Actions access settings are changed to share it with them ([GitHub Docs: sharing actions from a private repository](https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories)). The workflow `.github/workflows/action-test.yml` runs the action on the synthetic fixtures in CI. Uploading the SARIF file to GitHub code scanning (which needs `security-events: write` and `github/codeql-action/upload-sarif`) has not been tested with oidcwhy. In SARIF, `SRCROOT` is the working directory of the step, not the root of the repository, so run the action from the root of the repository (the default) to keep locations and fingerprints stable ([docs/output.md](docs/output.md)).
 
 ## Limits and non-goals
 

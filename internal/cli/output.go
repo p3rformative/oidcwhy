@@ -9,6 +9,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -166,11 +167,22 @@ func headerStart(m string) (start int, tooMany bool) {
 }
 
 // startsJSONObject reports whether p, three base64 characters, can start the
-// base64 of a JSON object: '{' then '"' ("eyJ"), space ("eyA") or tab, LF or
-// CR ("ewk", "ewo", "ew0").
+// base64 of a JSON object: '{' followed by '"', space, tab, LF or CR. Three
+// characters carry 18 bits, so they fix the first two bytes and leave two
+// spare bits: each of those five second bytes has four spellings, not one.
+// '{' with '"' is "eyI", "eyJ", "eyK" or "eyL"; with a space "eyA" to "eyD";
+// with a tab "ewk" to "ewn"; with LF "ewo" to "ewr"; with CR "ew0" to "ew3".
+// Listing one spelling per character missed the other three ("eyI", "eyK" and
+// "eyL" among them), so p is decoded instead of compared (O-1). A fourth
+// character ('A') is appended so the spare bits never end a quantum, whatever
+// the decoder makes of trailing bits; only the first two bytes are read.
 func startsJSONObject(p string) bool {
-	switch p {
-	case "eyJ", "eyA", "ewk", "ewo", "ew0":
+	b, ok := decodeHeader(p + "A")
+	if !ok || len(b) < 2 || b[0] != '{' {
+		return false
+	}
+	switch b[1] {
+	case '"', ' ', '\t', '\n', '\r':
 		return true
 	}
 	return false
@@ -190,8 +202,18 @@ func redactTokenLike(p []byte) []byte {
 		s := string(m)
 		// A match with a JOSE header is a token, even if its pieces look like
 		// path components (a short invented alg). Text before the header is
-		// kept.
+		// kept only when it is path-like: the pattern starts at any "ey" or
+		// "ew", so the text before the header can be the payload of a second
+		// token, one whose own header has no "alg" and is therefore not a
+		// header start here. Keeping it unchecked left that payload visible
+		// (B6-1), so anything else before the header is redacted with the
+		// match. The separators that join the prefix to the header ("new-",
+		// "review_", "example-org/") are trimmed before the check, because a
+		// trailing '-', '_', '/' or '.' is not part of a path component.
 		start, tooMany := headerStart(s)
+		if start > 0 && !pathLike(strings.TrimRight(s[:start], "-_/.")) {
+			return []byte(RedactedToken)
+		}
 		if start >= 0 {
 			return append(append(make([]byte, 0, start+len(RedactedToken)), m[:start]...), RedactedToken...)
 		}
@@ -227,31 +249,73 @@ func sanitizeOutput(b []byte) []byte {
 	return neutralizeCommands(redactTokenLike(b))
 }
 
+// maxStderrLine bounds what a sanitizingWriter holds for one unfinished
+// line. Every message oidcwhy writes to stderr is a short line, so no path
+// reaches this today; it keeps a caller that writes without a line break
+// from growing the buffer without end (B-5).
+const maxStderrLine = 1 << 20
+
+// stderrLineCut ends a line that reached maxStderrLine.
+const stderrLineCut = "… (line cut)\n"
+
 // sanitizingWriter applies OUT-003 and OUT-004 to what is written to it, one
 // line at a time: it holds the text until a line is complete, so a token or
 // a "::" is never split between two writes, and flush writes what is left.
 // It is the stderr of Run.
+//
+// The buffer is bounded by maxStderrLine and the writer is safe for use from
+// more than one goroutine (B-5): Run writes to stderr from one goroutine
+// today, and a lock keeps a future caller from interleaving half-sanitized
+// lines. When one line reaches the bound, the bytes held are written as a
+// line and the rest of that line is dropped up to the next line break; the
+// part written is sanitized as a whole, and a token-like value cut in the
+// middle leaves a prefix the pattern no longer matches, which is a fragment
+// and not a token that can be replayed.
 type sanitizingWriter struct {
+	mu  sync.Mutex
 	w   io.Writer
 	buf []byte
+	cut bool // dropping the rest of an over-long line
 }
 
 func (s *sanitizingWriter) Write(p []byte) (int, error) {
-	s.buf = append(s.buf, p...)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(p)
 	for {
-		i := bytes.IndexByte(s.buf, '\n')
-		if i < 0 {
-			return len(p), nil
+		if s.cut {
+			i := bytes.IndexByte(p, '\n')
+			if i < 0 {
+				return n, nil
+			}
+			p = p[i+1:]
+			s.cut = false
 		}
-		line := s.buf[:i+1]
-		s.buf = s.buf[i+1:]
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			s.buf = append(s.buf, p...)
+			if len(s.buf) >= maxStderrLine {
+				line := append(s.buf[:maxStderrLine:maxStderrLine], stderrLineCut...)
+				s.buf = nil
+				s.cut = true
+				if _, err := s.w.Write(sanitizeOutput(line)); err != nil {
+					return n, err
+				}
+			}
+			return n, nil
+		}
+		line := append(s.buf, p[:i+1]...)
+		s.buf = nil
+		p = p[i+1:]
 		if _, err := s.w.Write(sanitizeOutput(line)); err != nil {
-			return len(p), err
+			return n, err
 		}
 	}
 }
 
 func (s *sanitizingWriter) flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if len(s.buf) > 0 {
 		s.w.Write(sanitizeOutput(s.buf))
 		s.buf = nil
@@ -301,9 +365,51 @@ const (
 	MaxShownValues = 8
 )
 
+// Memoization of clip for long values (B6-3). clip redacts the whole value
+// before cutting it to MaxShownChars, because cutting first could leave a
+// piece the pattern no longer matches, so a long value costs a full scan on
+// every context that repeats it: one 20 KiB token-like environment value
+// across 9,000 contexts was 9,000 scans, about 36 s. The same value now
+// costs one scan. clip is pure, so the cached result is the same answer.
+//
+// The cache is bounded and never evicts: past clipCacheEntries values or
+// clipCacheBytes of keys it stops growing and later values are clipped as
+// before. Values shorter than the cut are not cached; scanning them is
+// cheap and they are the common case.
+const (
+	clipCacheEntries = 512
+	clipCacheBytes   = 4 << 20
+)
+
+var clipCache = struct {
+	sync.Mutex
+	m     map[string]string
+	bytes int
+}{m: map[string]string{}}
+
 // clip redacts token-like text, cuts s to MaxShownChars characters (runes)
 // and says how many it hid.
 func clip(s string) string {
+	if len(s) <= MaxShownChars {
+		return clipUncached(s)
+	}
+	clipCache.Lock()
+	if out, ok := clipCache.m[s]; ok {
+		clipCache.Unlock()
+		return out
+	}
+	clipCache.Unlock()
+	out := clipUncached(s)
+	clipCache.Lock()
+	if len(clipCache.m) < clipCacheEntries && clipCache.bytes+len(s) <= clipCacheBytes {
+		clipCache.m[s] = out
+		clipCache.bytes += len(s)
+	}
+	clipCache.Unlock()
+	return out
+}
+
+func clipUncached(s string) string {
 	// Redact first: cutting a token could leave a piece the pattern no
 	// longer matches (OUT-003).
 	s = string(redactTokenLike([]byte(s)))

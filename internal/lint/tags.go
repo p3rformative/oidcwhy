@@ -76,6 +76,14 @@ func boolInput(st workflow.Step, k string) (val, known bool) {
 	return false, false
 }
 
+// absent reports whether an input is not given at all, as a string or in any
+// other form. An absent input counts as zero characters in the combined
+// limit of TAG-002, while an expression leaves the sum unknown.
+func absent(st workflow.Step, k string) bool {
+	_, isString := st.With[k]
+	return !isString && !st.WithNonString[k]
+}
+
 // literal returns the trimmed value of a string input that has no
 // expression.
 func literal(st workflow.Step, k string) (string, bool) {
@@ -92,6 +100,13 @@ func sessionTags(st workflow.Step, idt workflow.IDToken) (tagState, string) {
 	if !set(st, "role-to-assume") {
 		return noTags, ""
 	}
+	// web-identity-token-file is checked before force-skip-oidc (B10-1): the
+	// token-file call removes the tags whatever force-skip-oidc says, so the
+	// step sends none, and reporting "may send" for force-skip-oidc first was
+	// wrong for that combination.
+	if set(st, "web-identity-token-file") {
+		return noTags, ""
+	}
 	if set(st, "force-skip-oidc") {
 		if v, known := boolInput(st, "force-skip-oidc"); !known || v {
 			return maySendTags, "force-skip-oidc is set, and oidcwhy does not model it"
@@ -101,8 +116,6 @@ func sessionTags(st workflow.Step, idt workflow.IDToken) (tagState, string) {
 	var why string
 	chain, chainKnown := boolInput(st, "role-chaining")
 	switch {
-	case set(st, "web-identity-token-file"):
-		return noTags, ""
 	case set(st, "aws-access-key-id"):
 		state, why = sendsTags, "the step assumes the role with sts:AssumeRole and the access key it is given"
 	case chainKnown && chain:
@@ -122,6 +135,18 @@ func sessionTags(st workflow.Step, idt workflow.IDToken) (tagState, string) {
 		return noTags, ""
 	case !known:
 		state, why = maySendTags, why+"; role-skip-session-tagging is an expression or an unrecognized value"
+	}
+	// use-existing-credentials (B10-1): with it, the action keeps the
+	// credentials already in the job when they are valid and assumes no
+	// role at all, which oidcwhy cannot check offline. The step then sends
+	// no tags, so a step that would otherwise send them only may send them,
+	// and the finding says the assumption fails "if the step sends them"
+	// instead of that it fails.
+	if set(st, "use-existing-credentials") {
+		if v, existingKnown := boolInput(st, "use-existing-credentials"); !existingKnown || v {
+			state = maySendTags
+			why += "; use-existing-credentials is set, so the step may keep the credentials already in the job and assume no role, which oidcwhy cannot check offline"
+		}
 	}
 	return state, why
 }
@@ -202,20 +227,45 @@ func limitFindings(st workflow.Step) []string {
 			}
 		}
 	}
-	if v, ok := literal(st, "inline-session-policy"); ok {
-		if n := utf16Len(v); n > MaxSessionPolicy {
-			out = append(out, fmt.Sprintf("inline-session-policy has %d characters; STS accepts at most %d.", n, MaxSessionPolicy))
+	inline, inlineOK := literal(st, "inline-session-policy")
+	inlineLen := 0
+	inlineOver := false
+	if inlineOK {
+		inlineLen = utf16Len(inline)
+		if inlineOver = inlineLen > MaxSessionPolicy; inlineOver {
+			out = append(out, fmt.Sprintf("inline-session-policy has %d characters; STS accepts at most %d.", inlineLen, MaxSessionPolicy))
 		}
 	}
-	if v, ok := literal(st, "managed-session-policies"); ok && v != "" {
-		n := 0
-		for _, line := range strings.Split(v, "\n") {
-			if line != "" {
-				n++
+	managed, managedOK := literal(st, "managed-session-policies")
+	managedARNs, managedLen := 0, 0
+	if managedOK && managed != "" {
+		for _, line := range strings.Split(managed, "\n") {
+			if line == "" {
+				continue
 			}
+			managedARNs++
+			// getMultilineInput keeps an entry that is empty only after
+			// trimming (a lone "\r" of a CRLF line), and trims each entry;
+			// such an entry counts toward the 10 and adds no characters.
+			managedLen += utf16Len(strings.TrimSpace(line))
 		}
-		if n > MaxManagedPolicies {
-			out = append(out, fmt.Sprintf("managed-session-policies lists %d policies; STS accepts at most %d.", n, MaxManagedPolicies))
+		if managedARNs > MaxManagedPolicies {
+			out = append(out, fmt.Sprintf("managed-session-policies lists %d policies; STS accepts at most %d.", managedARNs, MaxManagedPolicies))
+		}
+	}
+	// The combined plaintext limit (B10-2): the inline policy and the
+	// characters of all managed policy ARNs together are capped at the same
+	// 2,048 characters. It needs at least one managed ARN, because the
+	// inline policy alone is the check above; an inline policy that is
+	// absent counts as zero characters, while an expression leaves the sum
+	// unknown. An inline policy already over the limit on its own is not
+	// reported twice.
+	inlineCountable := inlineOK || absent(st, "inline-session-policy")
+	if inlineCountable && managedOK && managedARNs > 0 && !inlineOver {
+		if total := inlineLen + managedLen; total > MaxSessionPolicy {
+			out = append(out, fmt.Sprintf("inline-session-policy (%d characters) and the %d managed policy ARN(s) (%d characters) "+
+				"are %d characters together; STS accepts at most %d for both combined.",
+				inlineLen, managedARNs, managedLen, total, MaxSessionPolicy))
 		}
 	}
 	return out

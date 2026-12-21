@@ -1,0 +1,17 @@
+# Synthetic workflow for configure-aws-credentials#1888 and #1938: a job on
+# the default branch with no environment, so the sub carries the ref.
+name: Deploy
+on:
+  push:
+    branches: [main]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@0123456789abcdef0123456789abcdef01234567
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/octo-deploy
+          aws-region: us-east-1

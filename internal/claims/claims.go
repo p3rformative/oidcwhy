@@ -504,6 +504,15 @@ func combine(grant workflow.IDToken, called workflow.Permissions) (workflow.IDTo
 // forkReadOnlyEvents are the pull request events whose runs, for a pull
 // request from a fork, can have their write permissions changed to read only
 // (FORK-002). pull_request_target is excluded by the docs (FORK-003).
+//
+// These three are the events whose own section of [EVENTS] has a "Workflows
+// in forked repositories" subsection saying that the GITHUB_TOKEN has
+// read-only permissions in pull requests from forked repositories.
+// issue_comment is also sent to the base repository for a pull request from a
+// fork, but it is excluded: its section has no such subsection, and the event
+// "will only trigger a workflow run if the workflow file exists on the
+// default branch", with GITHUB_REF the default branch, so its run is not a
+// run on the pull request (FORK-001).
 var forkReadOnlyEvents = map[string]bool{
 	"pull_request":                true,
 	"pull_request_review":         true,
@@ -538,11 +547,13 @@ func finish(c *Context, fork bool) {
 // fork rule, was write or unknown.
 func forkReadOnlyNote(c *Context) string {
 	n := fmt.Sprintf("pull request from a fork: the workflow gives id-token %s [%s]; GitHub changes write permissions "+
-		"to read only unless the setting \"Send write tokens to workflows from pull requests\" is selected, and an OIDC token "+
-		"requires id-token: write; oidcwhy does not read that setting, and the docs do not say what a read-only id-token allows",
+		"to read only unless the setting \"Send write tokens to workflows from pull requests\" (private repositories only) "+
+		"is selected, and an OIDC token requires id-token: write; oidcwhy does not read that setting, and the docs do not "+
+		"say what a read-only id-token allows",
 		c.IDToken, c.IDTokenRule)
 	if c.Event != "pull_request" {
-		n += "; they also do not list " + c.Event + " among the pull request events this change applies to"
+		n += "; the permissions rule does not list the pull request events it applies to, and the section of " + c.Event +
+			" says the GITHUB_TOKEN has read-only permissions in pull requests from forked repositories"
 	}
 	return n
 }
