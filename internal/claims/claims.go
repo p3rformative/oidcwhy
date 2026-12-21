@@ -5,6 +5,7 @@ package claims
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -44,6 +45,11 @@ var Names = []string{
 
 // Context is one job × trigger × environment × ref.
 type Context struct {
+	// Workflow is the path the workflow was read from, with "/" as the
+	// separator on every platform, so a report of the same repository reads
+	// the same on Windows, Linux and macOS (OUT-002). The path as the user
+	// typed it stays in workflow.Workflow.Path, which is what messages about
+	// reading the file use.
 	Workflow    string           `json:"workflow"`
 	Job         string           `json:"job"`
 	CalledJob   string           `json:"called_job,omitempty"`
@@ -311,7 +317,7 @@ func envOf(j workflow.Job) envState {
 
 // build fills the claims that do not depend on permissions.
 func build(f input.RepoFacts, w workflow.Workflow, t workflow.Trigger, rc refCase, env envState, steps []workflow.Step, jwr Value) Context {
-	c := Context{Workflow: w.Path, Event: t.Event, Claims: map[string]Value{}, Steps: steps}
+	c := Context{Workflow: filepath.ToSlash(w.Path), Event: t.Event, Claims: map[string]Value{}, Steps: steps}
 	p := func(rule string, v ...string) Value {
 		return Value{Status: Predicted, Values: v, Rules: []string{rule}}
 	}

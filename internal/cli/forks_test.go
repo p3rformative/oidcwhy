@@ -2,12 +2,11 @@ package cli
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-var forksWF = filepath.Join("..", "..", "testdata", "workflows", "forks", ".github", "workflows", "pr.yml")
+var forksWF = fixturePath("..", "..", "testdata", "workflows", "forks", ".github", "workflows", "pr.yml")
 
 func TestClaimsPRFromFork(t *testing.T) {
 	facts := fixture("new-service-full.yaml")
@@ -100,7 +99,7 @@ func TestExplainPRFromFork(t *testing.T) {
 	if !strings.Contains(sarif, "event pull_request, pull request from a fork") {
 		t.Errorf("sarif message without the fork label")
 	}
-	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	claimsFile := fixturePath("..", "..", "testdata", "claims", "decoded.json")
 	if code, out, errs := run("explain", "--policy", pol, "--claims", claimsFile, "--pr-from-fork"); code != 2 || out != "" || !strings.HasPrefix(errs, "oidcwhy explain:") {
 		t.Errorf("--claims with --pr-from-fork: exit %d stdout %q stderr %q", code, out, errs)
 	}
