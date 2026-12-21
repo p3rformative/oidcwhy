@@ -17,10 +17,20 @@ func TestClaimsPRFromFork(t *testing.T) {
 	}
 	for _, s := range []string{
 		"job plan  event pull_request  pull request from a fork\n  id-token             unknown [FORK-002]\n",
+		// B8-3: pull_request_review_comment is covered like the other two.
+		"job plan  event pull_request_review  pull request from a fork\n  id-token             unknown [FORK-002]\n",
+		"job plan  event pull_request_review_comment  pull request from a fork\n  id-token             unknown [FORK-002]\n",
 		"job plan  event pull_request_target  pull request from a fork\n  id-token             write [PERM-001]\n",
 		"job lint  event pull_request  pull request from a fork\n  id-token             none [PERM-001]\n",
 		"job plan  event push\n",
 		"note: pull request from a fork: the workflow gives id-token write [PERM-001]",
+		// B8-3: an id-token that was already unknown (PERM-004) before the
+		// fork rule; the note keeps that value and rule.
+		"note: pull request from a fork: the workflow gives id-token unknown [PERM-004]",
+		// B8-2: the setting applies to private repositories only.
+		`"Send write tokens to workflows from pull requests" (private repositories only)`,
+		// B8-1: the event's own section documents the read-only token.
+		"the section of pull_request_review_comment says the GITHUB_TOKEN has read-only permissions in pull requests from forked repositories",
 	} {
 		if !strings.Contains(out, s) {
 			t.Errorf("missing %q in:\n%s", s, out)

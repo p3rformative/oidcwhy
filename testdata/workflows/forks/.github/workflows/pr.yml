@@ -6,6 +6,7 @@ on:
   pull_request_target:
     types: [opened]
   pull_request_review:
+  pull_request_review_comment:
   push:
     branches: [main]
 permissions:
@@ -30,3 +31,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
+  # B8-3: a called job whose id-token is already UNKNOWN before FORK-002,
+  # because the calling job has no permissions key (PERM-004).
+  shared-default:
+    uses: example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2

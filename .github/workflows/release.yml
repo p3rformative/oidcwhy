@@ -1,0 +1,104 @@
+name: release
+
+# Builds the static binaries and publishes the GitHub release for a v* tag.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # GoReleaser uploads the archives and the checksums to the release.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # The tag must match the module's own idea of the version, so a tag
+      # that is not a release version never ships a binary.
+      - name: The tag is a semantic version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          case "$REF_NAME" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::tag $REF_NAME is not vMAJOR.MINOR.PATCH"; exit 1 ;;
+          esac
+
+      # GoReleaser (MIT), version pinned, verified by the Go checksum
+      # database, as every other tool this repository runs in CI.
+      - name: goreleaser check
+        run: go run github.com/goreleaser/goreleaser/v2@v2.20.6 check
+
+      # The release notes are written by hand and committed, so the release
+      # body is reviewed like the rest of the tag. Without a file for this
+      # tag the release gets no body, which is a mistake worth failing on.
+      - name: The release notes for this tag exist
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          notes=".github/release-notes/${REF_NAME}.md"
+          if [ ! -s "$notes" ]; then
+            echo "::error::$notes is missing or empty; write the release notes and tag again"
+            exit 1
+          fi
+          echo "NOTES=$notes" >> "$GITHUB_ENV"
+
+      - name: goreleaser release
+        env:
+          # The token GoReleaser uses to create the release and upload the
+          # archives. Nothing else in this job needs credentials.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --clean --release-notes "$NOTES"
+
+      # The release is only usable if the archives are there with their
+      # checksums, so the job fails when one is missing.
+      - name: Every target is in the release, and the checksums verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="${REF_NAME#v}"
+          cd dist
+          sha256sum -c checksums.txt
+          for want in \
+            "oidcwhy-${version}-linux-amd64.tar.gz" \
+            "oidcwhy-${version}-linux-arm64.tar.gz" \
+            "oidcwhy-${version}-darwin-amd64.tar.gz" \
+            "oidcwhy-${version}-darwin-arm64.tar.gz" \
+            "oidcwhy-${version}-windows-amd64.zip" \
+            "checksums.txt"
+          do
+            if ! gh release view "$REF_NAME" --repo "$GITHUB_REPOSITORY" \
+                --json assets --jq '.assets[].name' | grep -qx -- "$want"; then
+              echo "::error::$want is not in the release"
+              exit 1
+            fi
+          done
+          # The published binary runs and reports the version of the tag.
+          # It is extracted into a directory of its own, empty, so nothing
+          # else goreleaser left in dist is in the way.
+          check="$RUNNER_TEMP/release-check"
+          rm -rf -- "$check" && mkdir -p -- "$check"
+          tar -xzf "oidcwhy-${version}-linux-amd64.tar.gz" -C "$check" oidcwhy
+          got="$("$check/oidcwhy" version)"
+          test "$got" = "oidcwhy $version" || {
+            echo "::error::the binary reports '$got', not 'oidcwhy $version'"
+            exit 1
+          }
+          echo "$got, from $(wc -c < "$check/oidcwhy") bytes"

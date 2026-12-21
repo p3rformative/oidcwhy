@@ -88,6 +88,21 @@ func TestSessionTagsPath(t *testing.T) {
 		{"chaining expression", writePerm, []string{role, "role-chaining: ${{ inputs.chain }}"}, "The step may send session tags (role-chaining is an expression"},
 		{"skip expression", writePerm, []string{role, "role-chaining: true", "role-skip-session-tagging: ${{ inputs.skip }}"}, "role-skip-session-tagging is an expression"},
 		{"force-skip-oidc", writePerm, []string{role, "force-skip-oidc: true"}, "force-skip-oidc is set"},
+		// B10-1: the token-file call removes the tags whatever
+		// force-skip-oidc says, so the token file is checked first.
+		{"token file and force-skip-oidc", nonePerm, []string{role, "web-identity-token-file: /tmp/t", "force-skip-oidc: true"}, ""},
+		{"token file and force-skip-oidc expression", nonePerm, []string{role, "web-identity-token-file: /tmp/t", "force-skip-oidc: ${{ inputs.f }}"}, ""},
+		// B10-1: with use-existing-credentials the action can assume no role
+		// at all, so a step that would send tags only may send them.
+		{"use-existing-credentials true", writePerm, []string{role, "role-chaining: true", "use-existing-credentials: true"},
+			"The step may send session tags (role-chaining is true"},
+		{"use-existing-credentials expression", writePerm, []string{role, "role-chaining: true", "use-existing-credentials: ${{ inputs.u }}"},
+			"use-existing-credentials is set, so the step may keep the credentials already in the job and assume no role"},
+		{"use-existing-credentials false", writePerm, []string{role, "role-chaining: true", "use-existing-credentials: false"},
+			"The step sends session tags (role-chaining is true"},
+		// It does not make a step that sends no tags report anything.
+		{"use-existing-credentials on the oidc path", writePerm, []string{role, "use-existing-credentials: true"}, ""},
+		{"use-existing-credentials and skip tagging", writePerm, []string{role, "role-chaining: true", "role-skip-session-tagging: true", "use-existing-credentials: true"}, ""},
 	} {
 		fs := only(SessionTags(tagContexts(t, c.perms, c.with...), pol), RuleTagSession)
 		switch {
@@ -119,6 +134,10 @@ func TestSessionTagsPolicy(t *testing.T) {
 		{"role name", writePerm, rolePolicy(t, allowOnly), []string{"role-to-assume: example-chained", "role-chaining: true"}, "is a role name"},
 		{"role expression", writePerm, rolePolicy(t, allowOnly), []string{"role-to-assume: ${{ vars.ROLE }}", "role-chaining: true"}, "role-to-assume uses an expression"},
 		{"may, no TagSession", "", rolePolicy(t, allowOnly), []string{"role-to-assume: " + chainedRole}, "so the role assumption fails if the step sends them."},
+		// B10-1: with use-existing-credentials the finding no longer says
+		// the role assumption fails, because the step may assume no role.
+		{"use-existing-credentials, no TagSession", writePerm, rolePolicy(t, allowOnly),
+			append(append([]string{}, chain...), "use-existing-credentials: true"), "so the role assumption fails if the step sends them."},
 	} {
 		fs := only(SessionTags(tagContexts(t, c.perms, c.with...), c.pol), RuleTagSession)
 		switch {
@@ -142,6 +161,40 @@ func customTags(n, keyLen, valueLen int) string {
 		parts[i] = fmt.Sprintf("%q:%q", k, v)
 	}
 	return "custom-tags: '{" + strings.Join(parts, ",") + "}'"
+}
+
+// emojiTag builds a custom-tags input with one tag whose key is keyEmoji and
+// whose value is valueEmoji copies of U+1F600. That character is one rune,
+// four UTF-8 bytes and two UTF-16 code units, so it tells the three counts
+// apart (B10-4).
+func emojiTag(keyEmoji, valueEmoji int) string {
+	const grin = "\U0001F600"
+	return "custom-tags: '{\"" + strings.Repeat(grin, keyEmoji) + "\":\"" + strings.Repeat(grin, valueEmoji) + "\"}'"
+}
+
+// arnLen is the length of the ARNs that arns builds.
+const arnLen = len("arn:aws:iam::123456789012:policy/p0")
+
+// crlfARNs builds a managed-session-policies input whose lines end with CRLF,
+// written as a double-quoted YAML scalar so the carriage returns survive
+// parsing (B10-4). Each ARN is arnLen characters.
+func crlfARNs(n int) string {
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = fmt.Sprintf("arn:aws:iam::123456789012:policy/p%d", i)
+	}
+	return `managed-session-policies: "` + strings.Join(parts, `\r\n`) + `"`
+}
+
+// longARNs builds n managed policy ARNs of length each, padding the policy
+// name with a path, as IAM allows.
+func longARNs(n, length int) string {
+	s := "managed-session-policies: |"
+	for i := 0; i < n; i++ {
+		head := fmt.Sprintf("arn:aws:iam::123456789012:policy/p%d/", i)
+		s += "\n            " + head + strings.Repeat("x", length-len(head))
+	}
+	return s
 }
 
 func TestSessionTagLimits(t *testing.T) {
@@ -173,6 +226,48 @@ func TestSessionTagLimits(t *testing.T) {
 		{"11 arns", []string{role, arns(11)}, []string{"managed-session-policies lists 11 policies"}},
 		{"expression", []string{role, "custom-tags: ${{ vars.TAGS }}"}, nil},
 		{"no role", []string{customTags(45, 3, 1), inline(2049)}, nil},
+
+		// B10-4: characters are counted as JavaScript counts them, in UTF-16
+		// code units. U+1F600 is one rune, four UTF-8 bytes and two code
+		// units, so 64 of them are exactly a 128-character key.
+		{"emoji key 128 units", []string{role, emojiTag(64, 1)}, nil},
+		{"emoji key 130 units", []string{role, emojiTag(65, 1)}, []string{"1 key(s) longer than 128"}},
+		{"emoji value 256 units", []string{role, emojiTag(1, 128)}, nil},
+		{"emoji value 258 units", []string{role, emojiTag(1, 129)}, []string{"1 value(s) longer than 256"}},
+
+		// B10-4: custom-tags that is not a JSON object is not measured. The
+		// action rejects it itself; TAG-002 reports only limits it can count.
+		{"custom-tags not json", []string{role, "custom-tags: 'not json'"}, nil},
+		{"custom-tags null", []string{role, "custom-tags: 'null'"}, nil},
+		{"custom-tags array", []string{role, "custom-tags: '[\"a\"]'"}, nil},
+		{"custom-tags string", []string{role, "custom-tags: '\"a\"'"}, nil},
+		{"custom-tags empty object", []string{role, "custom-tags: '{}'"}, nil},
+		// A value that is not a string has no length limit to count.
+		{"custom-tags non-string value", []string{role, "custom-tags: '{\"k\":12345}'"}, nil},
+
+		// B10-4: CRLF in managed-session-policies. getMultilineInput splits
+		// on "\n" only, so each line keeps its "\r" and is trimmed after;
+		// the count is the number of entries.
+		{"10 crlf arns", []string{role, crlfARNs(10)}, nil},
+		{"11 crlf arns", []string{role, crlfARNs(11)}, []string{"managed-session-policies lists 11 policies"}},
+
+		// B10-2: the inline policy and the managed policy ARNs share one
+		// 2,048-character limit.
+		{"combined 2048", []string{role, inline(MaxSessionPolicy - arnLen), arns(1)}, nil},
+		{"combined 2049", []string{role, inline(MaxSessionPolicy - arnLen + 1), arns(1)},
+			[]string{fmt.Sprintf("inline-session-policy (%d characters) and the 1 managed policy ARN(s) (%d characters) "+
+				"are 2049 characters together; STS accepts at most 2048 for both combined.", MaxSessionPolicy-arnLen+1, arnLen)}},
+		// The ARNs alone can reach it, with no inline policy at all.
+		{"arns alone 2048", []string{role, longARNs(8, 256)}, nil},
+		{"arns alone over", []string{role, longARNs(9, 256)},
+			[]string{"the 9 managed policy ARN(s) (2304 characters) are 2304 characters together"}},
+		// Already reported for the inline policy alone: not reported twice.
+		{"inline over with arns", []string{role, inline(2049), arns(1)}, []string{"inline-session-policy has 2049 characters"}},
+		// An expression on the inline policy leaves the sum unknown.
+		{"combined with expression", []string{role, "inline-session-policy: ${{ vars.P }}", arns(1)}, nil},
+		// CRLF: the "\r" of each line is trimmed, so it is not counted.
+		{"combined crlf", []string{role, inline(MaxSessionPolicy - 2*arnLen + 1), crlfARNs(2)},
+			[]string{fmt.Sprintf("the 2 managed policy ARN(s) (%d characters) are 2049 characters together", 2*arnLen)}},
 	} {
 		fs := only(SessionTags(tagContexts(t, writePerm, c.with...), nil), RuleTagLimits)
 		if len(fs) != len(c.want) {
