@@ -22,7 +22,7 @@ func TestOutreachDraftsMatchRealOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The blocks sit inside blockquotes; compare them without the quote.
-	unquoted := blockquote.ReplaceAllString(strings.ReplaceAll(string(doc), "\r\n", "\n"), "")
+	unquoted := blockquote.ReplaceAllString(string(doc), "")
 
 	root := fixturePath("..", "..")
 	out := func(parts ...string) string {

@@ -257,6 +257,33 @@ func TestClaimsInputErrors(t *testing.T) {
 }
 
 // The README labels these blocks as real output; keep them true.
+// The report does not change shape with the separator the path was given
+// with, so the same repository reads the same on Windows, Linux and macOS
+// and the examples in README.md and docs/output.md hold everywhere. On a
+// platform whose separator is already "/" the two runs are the same command
+// and this only says so; on Windows they are not.
+func TestReportIsTheSameWhateverTheSeparator(t *testing.T) {
+	slashed := fixturePath("..", "..", "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml")
+	native := filepath.FromSlash(slashed)
+	args := func(wf string) []string {
+		return []string{"claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml")}
+	}
+	wantCode, want, wantErrs := run(args(slashed)...)
+	gotCode, got, gotErrs := run(args(native)...)
+	if wantErrs != "" || gotErrs != "" {
+		t.Fatalf("stderr %q and %q", wantErrs, gotErrs)
+	}
+	if wantCode != gotCode {
+		t.Fatalf("exit %d for %q, %d for %q", wantCode, slashed, gotCode, native)
+	}
+	if got != want {
+		t.Errorf("%q and %q give different reports:\n%s\n---\n%s", slashed, native, want, got)
+	}
+	if !strings.Contains(want, slashed) {
+		t.Errorf("the report does not name the workflow as %q:\n%s", slashed, want)
+	}
+}
+
 func TestReadmeRealOutputMatches(t *testing.T) {
 	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
 	if err != nil {
