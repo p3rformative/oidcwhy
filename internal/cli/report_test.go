@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -243,7 +244,6 @@ func TestArtifactLocation(t *testing.T) {
 		"testdata/w.yml":                           "testdata/w.yml",
 		filepath.Join(cwd, "testdata", "w.yml"):    "testdata/w.yml",
 		"dir with space/a:b.yml":                   "dir%20with%20space/a:b.yml",
-		"a:b.yml":                                  "./a:b.yml",
 		"../up/deploy.yml":                         "../up/deploy.yml",
 		filepath.Join(filepath.Dir(cwd), "up.yml"): "../up.yml",
 		"percent%/deploy.yml":                      "percent%25/deploy.yml",
@@ -252,6 +252,23 @@ func TestArtifactLocation(t *testing.T) {
 		if got.URI != want || got.URIBaseID != "SRCROOT" {
 			t.Errorf("artifactLocation(%q) = %+v, want %q under SRCROOT", in, got, want)
 		}
+	}
+
+	// "a:b.yml" is not the same path on every platform, so it is not in the
+	// table above. A colon is a legal character in a POSIX file name, so
+	// there the string names a file in the working directory, and its URI
+	// needs the "./" that keeps "a:" from being read as a URI scheme. A
+	// colon cannot appear in a Windows file name, so there the same string
+	// is drive-relative and names b.yml on drive A:. That file has no path
+	// relative to the working directory, so it gets the absolute file URI
+	// and no SRCROOT base that OUT-002 describes for another drive.
+	got := artifactLocation("a:b.yml")
+	if runtime.GOOS == "windows" {
+		if !strings.HasPrefix(got.URI, "file:///") || got.URIBaseID != "" {
+			t.Errorf(`artifactLocation("a:b.yml") = %+v, want an absolute file URI with no base`, got)
+		}
+	} else if got.URI != "./a:b.yml" || got.URIBaseID != srcRoot {
+		t.Errorf(`artifactLocation("a:b.yml") = %+v, want "./a:b.yml" under SRCROOT`, got)
 	}
 }
 
