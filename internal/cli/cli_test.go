@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,8 +16,17 @@ import (
 	"github.com/p3rformative/oidcwhy/internal/claims"
 )
 
+// fixturePath joins the elements of a fixture path with "/" on every
+// platform. Go opens a path written with "/" on Windows too, and the command
+// lines in README.md and docs/output.md are written with "/", so giving the
+// fixtures to oidcwhy this way is what a reader of those documents would
+// type, and the output blocks can be compared byte for byte everywhere.
+// Paths that are not arguments to oidcwhy - a temporary directory, an
+// absolute path, a file this test reads itself - keep filepath.Join.
+func fixturePath(elem ...string) string { return path.Join(elem...) }
+
 func fixture(name string) string {
-	return filepath.Join("..", "..", "testdata", "repofacts", name)
+	return fixturePath("..", "..", "testdata", "repofacts", name)
 }
 
 func run(args ...string) (int, string, string) {
@@ -193,8 +203,8 @@ func TestEscapedTokenInFactsFile(t *testing.T) {
 }
 
 func TestClaimsCommand(t *testing.T) {
-	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "call-shared.yml")
-	lib := filepath.Join("..", "..", "testdata", "workflows", "library", ".github", "workflows", "aws-deploy.yml")
+	wf := fixturePath("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "call-shared.yml")
+	lib := fixturePath("..", "..", "testdata", "workflows", "library", ".github", "workflows", "aws-deploy.yml")
 	called := "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2=" + lib
 	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--called", called)
 	if code != 0 {
@@ -220,7 +230,7 @@ func TestClaimsCommand(t *testing.T) {
 
 func TestClaimsInputErrors(t *testing.T) {
 	facts := fixture("new-service-full.yaml")
-	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	wf := fixturePath("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
 	for _, args := range [][]string{
 		{"claims", "--repo-facts", facts},
 		{"claims", "--workflow", wf},
@@ -252,10 +262,10 @@ func TestReadmeRealOutputMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wfDir := filepath.Join("..", "..", "testdata", "workflows")
+	wfDir := fixturePath("..", "..", "testdata", "workflows")
 	_, claimsOut, _ := run("claims",
-		"--workflow", filepath.Join(wfDir, "caller", ".github", "workflows", "call-shared.yml"),
-		"--called", "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2="+filepath.Join(wfDir, "library", ".github", "workflows", "aws-deploy.yml"),
+		"--workflow", fixturePath(wfDir, "caller", ".github", "workflows", "call-shared.yml"),
+		"--called", "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2="+fixturePath(wfDir, "library", ".github", "workflows", "aws-deploy.yml"),
 		"--repo-facts", fixture("new-service-full.yaml"))
 	_, subOut, _ := run("sub", "--repo-facts", fixture("new-repo-after-cutoff.yaml"), "--event", "push", "--ref", "refs/heads/main")
 	for _, out := range []string{claimsOut, subOut} {
@@ -309,7 +319,7 @@ func TestClaimsContextCap(t *testing.T) {
 func TestCalledFileWithEscapedTokenIsRejected(t *testing.T) {
 	tok := token()
 	called := writeTemp(t, "called.yml", "name: \"\\x65"+tok[1:]+"\"\non: workflow_call\njobs: {a: {runs-on: x}}\n")
-	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "call-shared.yml")
+	wf := fixturePath("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "call-shared.yml")
 	code, out, errs := run("claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"),
 		"--called", "example-platform/shared-workflows/.github/workflows/aws-deploy.yml@v2="+called)
 	if code != 2 || !strings.Contains(errs, "does not accept tokens") {
@@ -333,7 +343,7 @@ func TestReadmeExplainOutputMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := filepath.Join("..", "..")
+	root := fixturePath("..", "..")
 	runs := []struct {
 		shown string
 		args  []string
@@ -341,20 +351,20 @@ func TestReadmeExplainOutputMatches(t *testing.T) {
 	}{
 		{
 			"$ oidcwhy explain --workflow testdata/workflows/readme/.github/workflows/deploy.yml --policy testdata/policies/legacy-sub.json --role-arn arn:aws:iam::123456789012:role/example-deploy --repo-facts testdata/repofacts/new-service-full.yaml",
-			[]string{"explain", "--workflow", filepath.Join(root, "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml"),
-				"--policy", filepath.Join(root, "testdata", "policies", "legacy-sub.json"), "--role-arn", roleARN, "--repo-facts", fixture("new-service-full.yaml")},
+			[]string{"explain", "--workflow", fixturePath(root, "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml"),
+				"--policy", fixturePath(root, "testdata", "policies", "legacy-sub.json"), "--role-arn", roleARN, "--repo-facts", fixture("new-service-full.yaml")},
 			1,
 		},
 		{
 			"$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/policies/immutable-any-ref.json --role-arn arn:aws:iam::123456789012:role/example-deploy",
-			[]string{"explain", "--claims", filepath.Join(root, "testdata", "claims", "pull-request.json"),
-				"--policy", filepath.Join(root, "testdata", "policies", "immutable-any-ref.json"), "--role-arn", roleARN},
+			[]string{"explain", "--claims", fixturePath(root, "testdata", "claims", "pull-request.json"),
+				"--policy", fixturePath(root, "testdata", "policies", "immutable-any-ref.json"), "--role-arn", roleARN},
 			1,
 		},
 		{
 			"$ oidcwhy explain --claims testdata/claims/pull-request.json --policy testdata/terraform/state.json",
-			[]string{"explain", "--claims", filepath.Join(root, "testdata", "claims", "pull-request.json"),
-				"--policy", filepath.Join(root, "testdata", "terraform", "state.json")},
+			[]string{"explain", "--claims", fixturePath(root, "testdata", "claims", "pull-request.json"),
+				"--policy", fixturePath(root, "testdata", "terraform", "state.json")},
 			1,
 		},
 	}
@@ -375,11 +385,11 @@ func TestReadmeExplainOutputMatches(t *testing.T) {
 const roleARN = "arn:aws:iam::123456789012:role/example-deploy"
 
 func policyFixture(name string) string {
-	return filepath.Join("..", "..", "testdata", "policies", name)
+	return fixturePath("..", "..", "testdata", "policies", name)
 }
 
 func TestExplainCommand(t *testing.T) {
-	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	wf := fixturePath("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
 	code, out, errs := run("explain", "--workflow", wf, "--policy", policyFixture("immutable-any-ref.json"), "--role-arn", roleARN, "--repo-facts", fixture("new-service-full.yaml"))
 	if code != 1 || errs != "" {
 		t.Fatalf("exit %d stderr %q", code, errs)
@@ -391,13 +401,13 @@ func TestExplainCommand(t *testing.T) {
 	}
 	// All ALLOW: exit 0.
 	allow := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}}}`)
-	readme := filepath.Join("..", "..", "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml")
+	readme := fixturePath("..", "..", "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml")
 	if code, out, errs := run("explain", "--workflow", readme, "--policy", allow, "--role-arn", roleARN, "--repo-facts", fixture("new-service-full.yaml")); code != 0 || !strings.Contains(out, "1 ALLOW") {
 		t.Errorf("all allow: exit %d\n%s%s", code, out, errs)
 	}
 	// get-role output is accepted.
 	getRole := writeTemp(t, "role.json", `{"Role":{"Arn":"arn:aws:iam::123456789012:role/example-deploy","AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}}}}}`)
-	if code, _, errs := run("explain", "--claims", filepath.Join("..", "..", "testdata", "claims", "decoded.json"), "--policy", getRole); code != 0 {
+	if code, _, errs := run("explain", "--claims", fixturePath("..", "..", "testdata", "claims", "decoded.json"), "--policy", getRole); code != 0 {
 		t.Errorf("get-role: exit %d %q", code, errs)
 	}
 }
@@ -411,8 +421,8 @@ func TestExplainSkipsJobsWithoutAWS(t *testing.T) {
 }
 
 func TestExplainInputErrors(t *testing.T) {
-	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
-	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	wf := fixturePath("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	claimsFile := fixturePath("..", "..", "testdata", "claims", "decoded.json")
 	pol := policyFixture("legacy-sub.json")
 	cases := map[string][]string{
 		"no policy":          {"explain", "--claims", claimsFile},
@@ -445,7 +455,7 @@ func TestExplainInputErrors(t *testing.T) {
 func TestExplainRejectsTokens(t *testing.T) {
 	tok := token()
 	pol := policyFixture("legacy-sub.json")
-	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	claimsFile := fixturePath("..", "..", "testdata", "claims", "decoded.json")
 	escaped := "\\u0065" + tok[1:]
 	cases := map[string][]string{
 		"token as claims path": {"explain", "--policy", pol, "--claims", tok},
@@ -520,7 +530,7 @@ func TestHelpText(t *testing.T) {
 
 // Review round 1, F3: the provider ARN's account is checked against the role.
 func TestExplainProviderAccount(t *testing.T) {
-	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	claimsFile := fixturePath("..", "..", "testdata", "claims", "decoded.json")
 	pol := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::999999999999:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org@1001/new-service@3003:*"}}}}`)
 	for _, c := range []struct {
 		name string
@@ -636,7 +646,7 @@ func TestClaimsFileLimits(t *testing.T) {
 func TestOutputCap(t *testing.T) {
 	defer func(n int) { maxOutput = n }(maxOutput)
 	maxOutput = 200
-	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	wf := fixturePath("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
 	for name, args := range map[string][]string{
 		"claims":  {"claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml")},
 		"json":    {"claims", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--format", "json"},
@@ -665,7 +675,7 @@ func TestLongValuesAreCut(t *testing.T) {
 		vals[i] = fmt.Sprintf(`"repo:example-org/r%d:*"`, i)
 	}
 	pol := writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":[`+strings.Join(vals, ",")+`]}}}}`)
-	_, out, _ = run("explain", "--claims", filepath.Join("..", "..", "testdata", "claims", "decoded.json"), "--policy", pol, "--role-arn", roleARN)
+	_, out, _ = run("explain", "--claims", fixturePath("..", "..", "testdata", "claims", "decoded.json"), "--policy", pol, "--role-arn", roleARN)
 	if !strings.Contains(out, "repo:example-org/r7:* (+4 more)") || strings.Contains(out, "r8:*") {
 		t.Errorf("list not cut:\n%s", out)
 	}
@@ -673,7 +683,7 @@ func TestLongValuesAreCut(t *testing.T) {
 
 // R&D F4 T12: the same input gives byte-identical output.
 func TestExplainDeterministic(t *testing.T) {
-	wf := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
+	wf := fixturePath("..", "..", "testdata", "workflows", "caller", ".github", "workflows", "deploy.yml")
 	args := []string{"explain", "--workflow", wf, "--repo-facts", fixture("new-service-full.yaml"), "--policy", policyFixture("immutable-any-ref.json"), "--role-arn", roleARN}
 	_, a, _ := run(args...)
 	for i := 0; i < 5; i++ {
@@ -687,7 +697,7 @@ func TestExplainDeterministic(t *testing.T) {
 // neither.
 func TestRoleARNConflict(t *testing.T) {
 	pol := writeTemp(t, "r.json", `{"Role":{"Arn":"arn:aws:iam::111111111111:role/a","AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"*"}}}}}}`)
-	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	claimsFile := fixturePath("..", "..", "testdata", "claims", "decoded.json")
 	code, out, errs := run("explain", "--claims", claimsFile, "--policy", pol, "--role-arn", "arn:aws:iam::222222222222:role/b")
 	if code != 2 || out != "" || strings.Contains(errs, "111111111111") || strings.Contains(errs, "222222222222") {
 		t.Errorf("exit %d stderr %q", code, errs)
@@ -723,7 +733,7 @@ func TestUsesWithEwIsNotAToken(t *testing.T) {
 func TestExplainDenyStarNote(t *testing.T) {
 	const provider = `{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}`
 	allow := `{"Effect":"Allow","Principal":` + provider + `,"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:example-org/*"}}}`
-	claimsFile := filepath.Join("..", "..", "testdata", "claims", "decoded.json")
+	claimsFile := fixturePath("..", "..", "testdata", "claims", "decoded.json")
 	withDeny := func(cond string) string {
 		return writeTemp(t, "p.json", `{"Version":"2012-10-17","Statement":[`+allow+
 			`,{"Effect":"Deny","Principal":"*","Action":"sts:AssumeRoleWithWebIdentity"`+cond+`}]}`)
@@ -778,7 +788,7 @@ func TestClaimsAtContextLimitFitsCap(t *testing.T) {
 }
 
 func lintWorkflow() string {
-	return filepath.Join("..", "..", "testdata", "workflows", "lint", ".github", "workflows", "triage.yml")
+	return fixturePath("..", "..", "testdata", "workflows", "lint", ".github", "workflows", "triage.yml")
 }
 
 func TestLintCommand(t *testing.T) {
@@ -802,7 +812,7 @@ func TestLintCommand(t *testing.T) {
 	}
 	// Nothing to report: exit 0.
 	if code, out, _ := run("lint", "--policy", policyFixture("immutable-any-ref.json"),
-		"--workflow", filepath.Join("..", "..", "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml"),
+		"--workflow", fixturePath("..", "..", "testdata", "workflows", "readme", ".github", "workflows", "deploy.yml"),
 		"--repo-facts", fixture("new-service-full.yaml")); code != 0 || !strings.Contains(out, "summary: 0 warnings") {
 		t.Errorf("clean: exit %d\n%s", code, out)
 	}
@@ -811,7 +821,7 @@ func TestLintCommand(t *testing.T) {
 // A warning never changes a verdict: explain on the same policy still gives
 // UNKNOWN for the unlisted key, never ALLOW (KEY-003).
 func TestLintDoesNotChangeVerdicts(t *testing.T) {
-	code, out, _ := run("explain", "--claims", filepath.Join("..", "..", "testdata", "claims", "decoded.json"),
+	code, out, _ := run("explain", "--claims", fixturePath("..", "..", "testdata", "claims", "decoded.json"),
 		"--policy", policyFixture("lint-workflow-ref.json"), "--role-arn", roleARN)
 	if code != 1 || !strings.Contains(out, "verdict    UNKNOWN") || strings.Contains(out, "verdict    ALLOW") {
 		t.Errorf("exit %d\n%s", code, out)
@@ -857,9 +867,9 @@ func TestReadmeLintOutputMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := filepath.Join("..", "..")
-	code, out, errs := run("lint", "--policy", filepath.Join(root, "testdata", "policies", "lint-workflow-ref.json"),
-		"--workflow", filepath.Join(root, "testdata", "workflows", "lint", ".github", "workflows", "triage.yml"),
+	root := fixturePath("..", "..")
+	code, out, errs := run("lint", "--policy", fixturePath(root, "testdata", "policies", "lint-workflow-ref.json"),
+		"--workflow", fixturePath(root, "testdata", "workflows", "lint", ".github", "workflows", "triage.yml"),
 		"--repo-facts", fixture("new-service-full.yaml"))
 	if code != 1 {
 		t.Fatalf("exit %d, stderr %q", code, errs)
@@ -874,8 +884,8 @@ func TestReadmeLintOutputMatches(t *testing.T) {
 
 // B4: the streamed JSON is byte for byte what json.Encoder wrote before.
 func TestClaimsJSONStreamMatchesEncoder(t *testing.T) {
-	wfDir := filepath.Join("..", "..", "testdata", "workflows", "caller", ".github", "workflows")
-	_, out, errs := run("claims", "--workflow", filepath.Join(wfDir, "deploy.yml"), "--workflow", filepath.Join(wfDir, "release.yml"),
+	wfDir := fixturePath("..", "..", "testdata", "workflows", "caller", ".github", "workflows")
+	_, out, errs := run("claims", "--workflow", fixturePath(wfDir, "deploy.yml"), "--workflow", fixturePath(wfDir, "release.yml"),
 		"--repo-facts", fixture("new-service-full.yaml"), "--format", "json")
 	if errs != "" {
 		t.Fatal(errs)

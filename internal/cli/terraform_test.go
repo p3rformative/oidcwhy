@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func tf(name string) string { return filepath.Join("testdata", "terraform", name) }
+func tf(name string) string { return fixturePath("testdata", "terraform", name) }
 
 // POL-010: the policy read from terraform show -json gives the same report
 // as the same policy passed as a document, with the role ARN from the state.
