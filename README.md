@@ -12,7 +12,7 @@ That run is the one under [Example output](#example-output): a repository create
 
 ## Status
 
-**v0.1.1.** Static binaries for Linux, macOS and Windows, with checksums: see [Installation](#installation). There is no package manager, no Homebrew tap and no container image yet.
+**v0.1.1.** Static binaries for Linux, macOS and Windows, with checksums, through Homebrew, Scoop or a direct download: see [Installation](#installation). There is no container image yet.
 
 Alpha means the rules and the output are still moving: the rule IDs in the output, the JSON and SARIF shapes, and the flags can change in a later 0.x release. What will not change is the rule that nothing the documentation does not back is reported as ALLOW.
 
@@ -89,7 +89,24 @@ All three stages exist today. `explain` prints text, JSON (`--format json`) or S
 
 ## Installation
 
-Download the archive for your machine from the [v0.1.1 release](https://github.com/p3rformative/oidcwhy/releases/tag/v0.1.1), check it against `checksums.txt`, and put `oidcwhy` on your `PATH`. The binaries are static: there is nothing to install next to them, no Go toolchain and no shared library. oidcwhy makes no network calls and needs no AWS or GitHub credentials.
+The binaries are static: there is nothing to install next to them, no Go toolchain and no shared library. oidcwhy makes no network calls and needs no AWS or GitHub credentials.
+
+**Homebrew** (macOS and Linux):
+
+```bash
+brew install p3rformative/tap/oidcwhy
+```
+
+This is a third-party tap, so Homebrew may ask you to trust it the first time. The cask carries the darwin and linux archives of the release and links `oidcwhy` into the Homebrew prefix.
+
+**Scoop** (Windows):
+
+```powershell
+scoop bucket add p3rformative https://github.com/p3rformative/scoop-bucket
+scoop install oidcwhy
+```
+
+**Or download the archive** for your machine from the [v0.1.1 release](https://github.com/p3rformative/oidcwhy/releases/tag/v0.1.1), check it against `checksums.txt`, and put `oidcwhy` on your `PATH`.
 
 | Archive | For |
 |---|---|
@@ -139,7 +156,7 @@ go build -o oidcwhy.exe ./cmd/oidcwhy
 
 A build from source reports `0.0.0-dev` as its version unless you pass `-ldflags "-X github.com/p3rformative/oidcwhy/internal/cli.Version=0.1.1"`.
 
-**Not available yet** (*planned*): Homebrew, Scoop, winget, `go install` from a public module path, a container image, and signed or notarized binaries.
+**Not available yet** (*planned*): winget, `go install` from a public module path, a container image, and signed or notarized binaries.
 
 ## Usage
 

@@ -57,6 +57,57 @@ archives:
       - src: third_party/go.yaml.in-yaml-v4/*
         dst: third_party/go.yaml.in-yaml-v4
 
+# The Homebrew cask, pushed to the tap at
+# github.com/p3rformative/homebrew-tap, so that
+# "brew install p3rformative/tap/oidcwhy" resolves. A cask, not a formula:
+# goreleaser deprecated its "brews" section in v2.10 in favour of this one,
+# and "goreleaser check" fails on the deprecated section, so the release
+# workflow could not run with it. Homebrew's own terms agree: a formula
+# "builds from upstream sources" and a cask "installs pre-compiled binaries",
+# which is what these archives are. A cask is not macOS-only - the Cask
+# Cookbook scopes a cross-platform cask's artifacts in on_macos and on_linux
+# blocks, and says "binary works on either operating system" - so this covers
+# the darwin and linux archives, and leaves the Windows one to scoops.
+homebrew_casks:
+  - name: oidcwhy
+    ids: [oidcwhy]
+    # The binary the cask links into the Homebrew prefix.
+    binaries: [oidcwhy]
+    repository:
+      owner: p3rformative
+      name: homebrew-tap
+      # The tap was created empty, so it has no default branch for goreleaser
+      # to read; main is named here instead of inferred.
+      branch: main
+      # A personal access token: the job's GITHUB_TOKEN cannot write to
+      # another repository. The release workflow checks this secret before
+      # anything is published, so a missing token stops the release instead
+      # of publishing the archives and skipping the cask.
+      token: "{{ .Env.TAP_TOKEN }}"
+    # directory is left at its default, Casks, which is where Homebrew
+    # requires a cask to be.
+    homepage: https://github.com/p3rformative/oidcwhy
+    description: Explains why a GitHub Actions job cannot assume an AWS IAM role over OIDC
+    license: MIT
+
+# The Scoop manifest, pushed to the bucket at
+# github.com/p3rformative/scoop-bucket, so that "scoop install oidcwhy"
+# resolves once the bucket is added. Scoop is Windows only and takes the
+# windows-amd64 archive; there is no windows arm64 build to offer.
+scoops:
+  - name: oidcwhy
+    ids: [oidcwhy]
+    repository:
+      owner: p3rformative
+      name: scoop-bucket
+      branch: main
+      token: "{{ .Env.TAP_TOKEN }}"
+    # Scoop reads manifests from the bucket directory of a bucket repository.
+    directory: bucket
+    homepage: https://github.com/p3rformative/oidcwhy
+    description: Explains why a GitHub Actions job cannot assume an AWS IAM role over OIDC
+    license: MIT
+
 checksum:
   name_template: checksums.txt
   algorithm: sha256

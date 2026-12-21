@@ -59,11 +59,29 @@ jobs:
           fi
           echo "NOTES=$notes" >> "$GITHUB_ENV"
 
+      # Checked here, before anything is published, so that a missing token
+      # stops the release instead of leaving the archives on the release and
+      # the Homebrew cask and Scoop manifest never pushed.
+      - name: The tap token is set
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+        run: |
+          if [ -z "${TAP_TOKEN:-}" ]; then
+            echo "::error::the TAP_TOKEN secret is not set, and GoReleaser needs it to push the Homebrew cask to p3rformative/homebrew-tap and the Scoop manifest to p3rformative/scoop-bucket. The job's GITHUB_TOKEN cannot write to either repository. Create a fine-grained personal access token with Contents: Read and write on those two repositories only, store it as the TAP_TOKEN secret of this repository, and tag again. Nothing has been published yet."
+            exit 1
+          fi
+          # Only whether it is set, never its value or its length.
+          echo "TAP_TOKEN is set."
+
       - name: goreleaser release
         env:
           # The token GoReleaser uses to create the release and upload the
           # archives. Nothing else in this job needs credentials.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The token it uses to push the Homebrew cask and the Scoop
+          # manifest, which live in two other repositories. Referenced from
+          # .goreleaser.yaml as {{ .Env.TAP_TOKEN }}.
+          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
         run: go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --clean --release-notes "$NOTES"
 
       # The release is only usable if the archives are there with their
