@@ -1,7 +1,7 @@
 # Comment drafts for aws-actions/configure-aws-credentials
 
-**Nothing here has been posted.** These are drafts for Jorge to read, edit and
-post himself, or to throw away. No comment was written to any repository, and
+**Nothing here has been posted.** These are drafts to read, edit and post by
+hand, or to throw away. No comment was written to any repository, and
 oidcwhy itself makes no network calls.
 
 Each draft follows two rules:
